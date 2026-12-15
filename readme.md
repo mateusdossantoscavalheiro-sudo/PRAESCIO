@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="praescio/assets/icon.png" alt="PRAESCIO Logo" width="140" />
+<img src="praescio/assets/icon.ico" alt="PRAESCIO Logo" width="140" />
 
 # PRAESCIO
 
