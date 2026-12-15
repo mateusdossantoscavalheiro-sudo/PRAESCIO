@@ -1,0 +1,461 @@
+import math
+import random
+import pygame
+from config import (
+    QTE_RADIUS, QTE_NEEDLE_SPEED, QTE_ZONE_WIDTH_DEG,
+    QTE_TOTAL_HITS, COLOR_QTE_ZONE, COLOR_QTE_NEEDLE,
+    HEARTBEAT_PULSE_SPEED, COLOR_HEART,
+)
+from world.i18n import t
+
+
+class GeneratorMinigame:
+    def __init__(self):
+        self.active = False
+        self.needle_angle = 0.0
+        self.zone_start = 0.0
+        self.zone_end = 0.0
+        self.current_hits = 0
+        self.generator_ref = None
+        self._txt_cache = {}
+        self._roll_new_zone()
+
+    def start(self, generator):
+        self.active = True
+        self.generator_ref = generator
+        self.needle_angle = 0.0
+        self.current_hits = 0
+        self._roll_new_zone()
+
+    def _roll_new_zone(self):
+        self.zone_start = random.uniform(45.0, 315.0)
+        self.zone_end = self.zone_start + QTE_ZONE_WIDTH_DEG
+
+    def update(self, dt):
+        if not self.active:
+            return None
+        self.needle_angle = (self.needle_angle + QTE_NEEDLE_SPEED * dt) % 360.0
+
+    def attempt_hit(self):
+        if not self.active:
+            return None
+        if self.zone_start <= self.needle_angle <= self.zone_end:
+            self.current_hits += 1
+            if self.current_hits >= QTE_TOTAL_HITS:
+                self.active = False
+                if self.generator_ref:
+                    self.generator_ref.turn_on()
+                return "COMPLETED"
+            else:
+                self._roll_new_zone()
+                return "HIT"
+        else:
+            self.active = False
+            return "FAIL"
+
+    def draw(self, surface, font, key_label="SPACE"):
+        if not self.active:
+            return
+
+        sw, sh = surface.get_size()
+        cx = sw // 2
+        cy = sh // 2
+
+        pygame.draw.circle(surface, (25, 28, 35), (cx, cy), QTE_RADIUS + 10)
+        pygame.draw.circle(surface, (70, 75, 90), (cx, cy), QTE_RADIUS + 10, width=3)
+        pygame.draw.circle(surface, (40, 44, 55), (cx, cy), QTE_RADIUS, width=8)
+
+        steps = 20
+        arc_points = []
+        for i in range(steps + 1):
+            deg = self.zone_start + (self.zone_end - self.zone_start) * (i / steps)
+            rad = math.radians(deg)
+            px = cx + math.cos(rad) * (QTE_RADIUS - 4)
+            py = cy + math.sin(rad) * (QTE_RADIUS - 4)
+            arc_points.append((px, py))
+
+        if len(arc_points) > 1:
+            pygame.draw.lines(surface, COLOR_QTE_ZONE, False, arc_points, width=8)
+
+        needle_rad = math.radians(self.needle_angle)
+        tip_x = cx + math.cos(needle_rad) * (QTE_RADIUS + 4)
+        tip_y = cy + math.sin(needle_rad) * (QTE_RADIUS + 4)
+        pygame.draw.line(surface, COLOR_QTE_NEEDLE, (cx, cy), (tip_x, tip_y), width=3)
+        pygame.draw.circle(surface, (220, 220, 220), (cx, cy), 5)
+
+        bar_txt = t("mg.acertos", cur=self.current_hits, tot=QTE_TOTAL_HITS)
+        bar_key = (id(font), bar_txt)
+        if bar_key not in self._txt_cache:
+            self._txt_cache[bar_key] = font.render(bar_txt, True, (240, 240, 240))
+        bar_surf = self._txt_cache[bar_key]
+        surface.blit(bar_surf, (cx - bar_surf.get_width() // 2, cy + QTE_RADIUS + 22))
+
+        hit_txt = t("mg.acertar", tecla=key_label)
+        hit_key = (id(font), hit_txt)
+        if hit_key not in self._txt_cache:
+            self._txt_cache[hit_key] = font.render(hit_txt, True, (180, 185, 200))
+        hint_surf = self._txt_cache[hit_key]
+        surface.blit(hint_surf, (cx - hint_surf.get_width() // 2, cy - QTE_RADIUS - 32))
+
+
+class HeartbeatMinigame:
+    """Panic heartbeat rhythm minigame inside a locker."""
+
+    def __init__(self):
+        self.active = False
+        self.locker_ref = None
+        self.progress = 0.0
+        self.time_limit = 6.0
+        self.time_remaining = 6.0
+        self.wave_x = 0.0
+        self._warn_cache = None
+        self._warn_surf = None
+
+    def start(self, locker):
+        self.active = True
+        self.locker_ref = locker
+        self.progress = 0.0
+        self.time_remaining = self.time_limit
+        self.wave_x = 0.0
+
+    def update(self, dt):
+        if not self.active:
+            return None
+
+        self.time_remaining -= dt
+        self.wave_x += HEARTBEAT_PULSE_SPEED * dt
+
+        if self.time_remaining <= 0:
+            self.active = False
+            return "EJECTED"
+        return None
+
+    def attempt_breathe(self):
+        """Return 'CALMED', 'GOOD_RHYTHM', or 'EJECTED'."""
+        if not self.active:
+            return None
+
+        sine = math.sin(self.wave_x)
+        if sine > 0.65:
+            self.progress += 34.0
+            if self.progress >= 100.0:
+                self.active = False
+                return "CALMED"
+            return "GOOD_RHYTHM"
+        else:
+            self.active = False
+            return "EJECTED"
+
+    def draw(self, surface, font, key_label="SPACE"):
+        if not self.active:
+            return
+
+        sw, sh = surface.get_size()
+        cx = sw // 2
+        cy = sh // 2 + 80
+        box_w = 300
+        box_h = 70
+        bg_rect = pygame.Rect(cx - box_w // 2, cy - box_h // 2, box_w, box_h)
+
+        pygame.draw.rect(surface, (15, 20, 22), bg_rect, border_radius=6)
+        pygame.draw.rect(surface, COLOR_HEART, bg_rect, width=2, border_radius=6)
+
+        sine = (math.sin(self.wave_x) + 1.0) / 2.0
+        marker_x = bg_rect.x + 15 + int(sine * (box_w - 30))
+
+        calm_zone = pygame.Rect(bg_rect.x + int(box_w * 0.70), bg_rect.y + 12, int(box_w * 0.25), box_h - 24)
+        pygame.draw.rect(surface, (40, 140, 80), calm_zone, border_radius=4)
+
+        pygame.draw.line(surface, (255, 255, 255), (marker_x, bg_rect.y + 10), (marker_x, bg_rect.bottom - 10), width=4)
+
+        warn_str = t("mg.calma", tecla=key_label)
+        if self._warn_cache != warn_str:
+            self._warn_cache = warn_str
+            self._warn_surf = font.render(warn_str, True, (240, 240, 240))
+        surface.blit(self._warn_surf, (cx - self._warn_surf.get_width() // 2, bg_rect.y - 26))
+
+        bar_rect = pygame.Rect(bg_rect.x + 15, bg_rect.bottom + 8, int((self.progress / 100.0) * (box_w - 30)), 6)
+        pygame.draw.rect(surface, (80, 210, 130), bar_rect, border_radius=3)
+
+
+class LockerStealthMinigame:
+    """First-Person Locker Evasion Minigame:
+    When the Monster sees the player enter a locker, it peers through the slats
+    from 7 possible positions (Top L/M/R, Center, Bottom L/M/R).
+    - Move the MOUSE to lean and dodge the monster's gaze.
+    - Includes Fade-In -> 5 peeks -> Retreat + Fade-Out (victory) or Door Rip -> Game Over (defeat).
+    """
+
+    PEEK_POSITIONS = (
+        ("TOP_LEFT", -1.0, -1.0),
+        ("TOP_MID", 0.0, -1.0),
+        ("TOP_RIGHT", 1.0, -1.0),
+        ("CENTER", 0.0, 0.0),
+        ("BOT_LEFT", -1.0, 1.0),
+        ("BOT_MID", 0.0, 1.0),
+        ("BOT_RIGHT", 1.0, 1.0),
+    )
+
+    def __init__(self):
+        self.active = False
+        self.locker_ref = None
+        self.phase = "INACTIVE"  # FADE_IN -> ACTIVE -> ANIM_SUCCESS -> FADE_OUT | ANIM_FAIL
+        self.phase_timer = 0.0
+        self.fade_alpha = 0.0
+
+        self.lean_x = 0.0
+        self.lean_y = 0.0
+
+        self.total_peeks = 5
+        self.current_peek = 0
+        self.current_pos = self.PEEK_POSITIONS[3]
+        self.origin_pos = self.PEEK_POSITIONS[3]
+        self.monster_nx = 0.0
+        self.monster_ny = 0.0
+
+        self.peek_timer = 0.0
+        self.eye_transition_dur = 0.42
+        self.active_peek_dur = 1.65
+        self.exposure = 0.0  # 0.0..1.0 (1.0 = spotted and caught)
+        self.being_seen = False
+
+        self.door_open_anim = 0.0
+        self.monster_retreat_anim = 0.0
+        self.grunt_event = False
+        self._txt_cache = {}
+
+    def start(self, locker):
+        self.active = True
+        self.locker_ref = locker
+        self.phase = "FADE_IN"
+        self.phase_timer = 0.0
+        self.fade_alpha = 255.0
+
+        self.lean_x = 0.0
+        self.lean_y = 0.0
+        self.total_peeks = 5
+        self.current_peek = 1
+        self.exposure = 0.0
+        self.being_seen = False
+        self.door_open_anim = 0.0
+        self.monster_retreat_anim = 0.0
+
+        self.origin_pos = self.PEEK_POSITIONS[3]
+        self.current_pos = random.choice(self.PEEK_POSITIONS)
+        self.monster_nx = self.current_pos[1]
+        self.monster_ny = self.current_pos[2]
+        self.peek_timer = 0.0
+        self.grunt_event = True
+
+    def cancel(self):
+        self.active = False
+        self.locker_ref = None
+        self.phase = "INACTIVE"
+
+    def _roll_next_peek(self):
+        candidates = [p for p in self.PEEK_POSITIONS if p[0] != self.current_pos[0]]
+        self.origin_pos = self.current_pos
+        self.current_pos = random.choice(candidates)
+        self.current_peek += 1
+        self.peek_timer = 0.0
+        self.grunt_event = True
+
+    def consume_grunt_event(self):
+        if self.grunt_event:
+            self.grunt_event = False
+            return True
+        return False
+
+    def _is_dodging_gaze(self):
+        _, gx, gy = self.current_pos
+        if gx == 0.0 and gy == 0.0:
+            return math.hypot(self.lean_x, self.lean_y) >= 0.48
+        if gx != 0.0 and gy != 0.0:
+            return math.hypot(self.lean_x - gx, self.lean_y - gy) >= 1.50
+        return math.hypot(self.lean_x - gx, self.lean_y - gy) >= 1.22
+
+    def update(self, dt, mouse_pos=(400, 300), screen_size=(800, 600)):
+        """Update locker animations and logic. Returns 'CAUGHT', 'SURVIVED', or None."""
+        if not self.active:
+            return None
+
+        sw, sh = screen_size
+        target_lx = max(-1.0, min(1.0, (mouse_pos[0] - sw * 0.5) / max(1.0, sw * 0.34)))
+        target_ly = max(-1.0, min(1.0, (mouse_pos[1] - sh * 0.5) / max(1.0, sh * 0.34)))
+        smooth = min(1.0, 10.5 * dt)
+        self.lean_x += (target_lx - self.lean_x) * smooth
+        self.lean_y += (target_ly - self.lean_y) * smooth
+
+        if self.phase == "FADE_IN":
+            self.phase_timer += dt
+            self.fade_alpha = max(0.0, 255.0 * (1.0 - self.phase_timer / 0.42))
+            if self.phase_timer >= 0.42:
+                self.fade_alpha = 0.0
+                self.phase = "ACTIVE"
+                self.phase_timer = 0.0
+
+        elif self.phase == "ACTIVE":
+            self.peek_timer += dt
+            if self.peek_timer < self.eye_transition_dur:
+                frac = self.peek_timer / self.eye_transition_dur
+                smooth_f = frac * frac * (3.0 - 2.0 * frac)
+                self.monster_nx = self.origin_pos[1] + (self.current_pos[1] - self.origin_pos[1]) * smooth_f
+                self.monster_ny = self.origin_pos[2] + (self.current_pos[2] - self.origin_pos[2]) * smooth_f
+                self.being_seen = False
+                self.exposure = max(0.0, self.exposure - 0.25 * dt)
+            else:
+                self.monster_nx = self.current_pos[1]
+                self.monster_ny = self.current_pos[2]
+                dodged = self._is_dodging_gaze()
+                self.being_seen = not dodged
+
+                if self.being_seen:
+                    self.exposure = min(1.0, self.exposure + 0.90 * dt)
+                    if self.exposure >= 1.0:
+                        self.phase = "ANIM_FAIL"
+                        self.phase_timer = 0.0
+                        self.door_open_anim = 0.0
+                        return None
+                else:
+                    self.exposure = max(0.0, self.exposure - 0.52 * dt)
+
+                if self.peek_timer >= (self.eye_transition_dur + self.active_peek_dur):
+                    if self.current_peek >= self.total_peeks:
+                        self.phase = "ANIM_SUCCESS"
+                        self.phase_timer = 0.0
+                        self.being_seen = False
+                    else:
+                        self._roll_next_peek()
+
+        elif self.phase == "ANIM_SUCCESS":
+            self.phase_timer += dt
+            self.monster_retreat_anim = min(1.0, self.phase_timer / 1.05)
+            if self.phase_timer >= 1.05:
+                self.phase = "FADE_OUT"
+                self.phase_timer = 0.0
+
+        elif self.phase == "FADE_OUT":
+            self.phase_timer += dt
+            self.fade_alpha = min(255.0, 255.0 * (self.phase_timer / 0.42))
+            if self.phase_timer >= 0.42:
+                self.active = False
+                self.phase = "INACTIVE"
+                return "SURVIVED"
+
+        elif self.phase == "ANIM_FAIL":
+            self.phase_timer += dt
+            self.door_open_anim = min(1.0, self.phase_timer / 0.72)
+            if self.phase_timer >= 0.90:
+                self.active = False
+                self.phase = "INACTIVE"
+                return "CAUGHT"
+
+        return None
+
+    def _txt(self, font, text, color):
+        key = (id(font), text, color)
+        surf = self._txt_cache.get(key)
+        if surf is None:
+            if len(self._txt_cache) >= 48:
+                self._txt_cache.clear()
+            surf = font.render(text, True, color)
+            self._txt_cache[key] = surf
+        return surf
+
+    def draw(self, surface, font):
+        if not self.active:
+            return
+
+        sw, sh = surface.get_size()
+        cx, cy = sw // 2, sh // 2
+
+        # 1. Dark corridor backdrop seen through locker slats
+        surface.fill((12, 13, 18))
+
+        # Camera parallax when leaning inside the locker
+        par_x = -int(self.lean_x * 46)
+        par_y = -int(self.lean_y * 34)
+
+        # 2. Monster body and eyes outside
+        retreat_scale = 1.0 - 0.58 * self.monster_retreat_anim
+        attack_scale = 1.0 + 1.35 * self.door_open_anim
+        final_scale = retreat_scale * attack_scale
+
+        if final_scale > 0.15:
+            exit_offset_x = int(self.monster_retreat_anim * 140)
+            mx = cx + int(self.monster_nx * (sw * 0.22)) + par_x + exit_offset_x
+            my = cy + int(self.monster_ny * (sh * 0.22)) + par_y
+
+            head_size = int(170 * final_scale)
+            monster_rect = pygame.Rect(mx - head_size // 2, my - head_size // 2, head_size, head_size)
+
+            color_intensity = max(0.35, 1.0 - 0.6 * self.monster_retreat_anim)
+            body_color = (int(195 * color_intensity), int(34 * color_intensity), int(62 * color_intensity))
+            pygame.draw.rect(surface, body_color, monster_rect, border_radius=10)
+            pygame.draw.rect(surface, (110, 20, 35), monster_rect, width=3, border_radius=10)
+
+            eye_radius = max(4, int(18 * final_scale))
+            eye_sep = int(38 * final_scale)
+            eye_color = (255, 238, 110) if self.being_seen or self.phase == "ANIM_FAIL" else (235, 200, 75)
+            for ox in (mx - eye_sep, mx + eye_sep):
+                pygame.draw.circle(surface, eye_color, (ox, my - int(10 * final_scale)), eye_radius)
+                pygame.draw.circle(surface, (255, 255, 220), (ox, my - int(10 * final_scale)), max(2, eye_radius // 3))
+
+        # 3. Locker door slats (rips open outward during ANIM_FAIL)
+        open_px = int((self.door_open_anim ** 1.4) * (sw * 0.55))
+        if open_px < sw * 0.52:
+            num_slats = 7
+            v_margin = 56
+            usable_h = sh - v_margin * 2
+            step_y = usable_h // num_slats
+            slat_h = max(18, int(step_y * 0.42))
+
+            door_left = 48 - open_px
+            door_right = sw - 48 + open_px
+
+            pygame.draw.rect(surface, (20, 23, 28), (0, 0, max(0, door_left), sh))
+            pygame.draw.rect(surface, (20, 23, 28), (min(sw, door_right), 0, sw, sh))
+            pygame.draw.rect(surface, (20, 23, 28), (0, 0, sw, v_margin))
+            pygame.draw.rect(surface, (20, 23, 28), (0, sh - v_margin, sw, v_margin))
+
+            bar_w = max(0, (sw - 96) - open_px)
+            bar_x = 48 - open_px // 2
+            for i in range(num_slats + 1):
+                ry = v_margin + i * step_y - (step_y - slat_h) // 2 + (par_y // 3)
+                if bar_w > 0:
+                    bar_r = pygame.Rect(bar_x, ry, bar_w, step_y - slat_h)
+                    pygame.draw.rect(surface, (28, 32, 39), bar_r)
+                    pygame.draw.rect(surface, (48, 54, 65), bar_r, width=1)
+
+            if bar_w > 20:
+                col_x = cx + (par_x // 3) - 10 - open_px // 4
+                pygame.draw.rect(surface, (24, 28, 34), (col_x, v_margin, 20, usable_h))
+                pygame.draw.rect(surface, (45, 50, 60), (col_x, v_margin, 20, usable_h), width=1)
+
+        # 4. Gaze exposure warning border + posture indicator
+        if self.exposure > 0.04 and self.phase == "ACTIVE":
+            danger_alpha = int(min(180, self.exposure * 175))
+            danger_border = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            thickness = 14 + int(self.exposure * 18)
+            pygame.draw.rect(danger_border, (220, 25, 45, danger_alpha), (0, 0, sw, sh), width=thickness)
+            surface.blit(danger_border, (0, 0))
+
+        if self.phase == "ACTIVE":
+            hint = self._txt(font, t("mg.desviar_olhar"), (220, 225, 235))
+            surface.blit(hint, (cx - hint.get_width() // 2, 18))
+
+            ind_r = 22
+            ix, iy = cx, sh - 32
+            pygame.draw.circle(surface, (22, 26, 34), (ix, iy), ind_r)
+            pygame.draw.circle(surface, (85, 95, 115), (ix, iy), ind_r, width=1)
+            dot_x = ix + int(self.lean_x * (ind_r - 6))
+            dot_y = iy + int(self.lean_y * (ind_r - 6))
+            dot_color = (240, 65, 75) if self.being_seen else (85, 225, 145)
+            pygame.draw.circle(surface, dot_color, (dot_x, dot_y), 5)
+
+        # 5. Fade-In / Fade-Out overlay
+        if self.fade_alpha > 0.0:
+            fade_surf = pygame.Surface((sw, sh))
+            fade_surf.fill((0, 0, 0))
+            fade_surf.set_alpha(int(self.fade_alpha))
+            surface.blit(fade_surf, (0, 0))

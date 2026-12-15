@@ -1,0 +1,44 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment variables
+.env
+.env.*
+
+# IDE / Editor
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+
+# Dev / Local notes (not tracked)
+.dev_mode
+dev_session.txt
+ideias.md
+
+# Agent / runtime folders
+.github/modernize/
+
+# Local saves & AI memory (not tracked)
+praescio/saves/
+global_memory.json
+save_data.json
+settings.json
+
+# PyInstaller auto-generated spec
+*.spec
