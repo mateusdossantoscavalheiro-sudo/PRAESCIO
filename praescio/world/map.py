@@ -12,6 +12,7 @@ from world.interactables import (
     InteractableObject, Generator, Door, Locker,
     VentilationDuct, SurveillanceCamera, SecurityTerminal,
 )
+from world.sprites import SpriteManager
 
 
 class RoomModule:
@@ -1064,8 +1065,114 @@ class GameMap:
             surf = surf.convert()
         surf.fill(COLOR_FLOOR)
 
+        # Render industrial concrete floor tiles with deterministic 90-degree rotations + 1x3 hazard strips
+        floor_base = SpriteManager.get_structure_sprite("chao_base.png")
+        floor_vars = [SpriteManager.get_structure_sprite(f"chao_var_{i}.png") for i in range(1, 8)]
+        floor_vars = [f for f in floor_vars if f is not None]
+        floor_faixa = SpriteManager.get_structure_sprite("chao_faixa.png")
+
+        if floor_base is not None:
+            base_rots = [pygame.transform.rotate(floor_base, a) for a in (0, 90, 180, 270)]
+            vars_rots = [[pygame.transform.rotate(fv, a) for a in (0, 90, 180, 270)] for fv in floor_vars]
+
+            hazard_strips = {}
+            if floor_faixa is not None:
+                faixa_h = floor_faixa
+                faixa_v = pygame.transform.rotate(floor_faixa, 90)
+                for door in self.doors:
+                    dx = door.rect.x // TILE_SIZE
+                    dy = door.rect.y // TILE_SIZE
+                    if door.orientation == "horizontal":
+                        for oy in (-1, 1):
+                            ty = dy + oy
+                            if 0 <= ty < self.height_tiles and 1 <= dx < self.width_tiles - 1:
+                                if all(self.grid[ty][dx + ox] == 0 for ox in (-1, 0, 1)):
+                                    for ox in (-1, 0, 1):
+                                        hazard_strips.setdefault((dx + ox, ty), faixa_h)
+                                    break
+                    else:
+                        for ox in (-1, 1):
+                            tx = dx + ox
+                            if 0 <= tx < self.width_tiles and 1 <= dy < self.height_tiles - 1:
+                                if all(self.grid[dy + oy][tx] == 0 for oy in (-1, 0, 1)):
+                                    for oy in (-1, 0, 1):
+                                        hazard_strips.setdefault((tx, dy + oy), faixa_v)
+                                    break
+
+            for y in range(self.height_tiles):
+                row = self.grid[y]
+                for x in range(self.width_tiles):
+                    if row[x] == 0:
+                        px, py = x * TILE_SIZE, y * TILE_SIZE
+                        if (x, y) in hazard_strips:
+                            surf.blit(hazard_strips[(x, y)], (px, py))
+                        else:
+                            fh = ((x * 2654435761) ^ (y * 2246822519)) & 0xFFFFFFFF
+                            rot_idx = (fh >> 8) & 3
+                            if vars_rots and (fh % 100) >= 82:
+                                tile_surf = vars_rots[(fh // 100) % len(vars_rots)][rot_idx]
+                            else:
+                                tile_surf = base_rots[rot_idx]
+                            surf.blit(tile_surf, (px, py))
+
         self.walls.clear()
         self._tile_rect_cache.clear()
+
+        def _load_wall_set(base_name, var_prefix):
+            b = SpriteManager.get_structure_sprite(base_name)
+            vs = [SpriteManager.get_structure_sprite(f"{var_prefix}_{i}.png") for i in range(1, 9)]
+            return b, [v for v in vs if v is not None]
+
+        wall_base, wall_vars = _load_wall_set("parede_base.png", "parede_var")
+        wall_top_base, wall_top_vars = _load_wall_set("parede_top_base.png", "parede_top_var")
+        wall_v_base, wall_v_vars = _load_wall_set("parede_v_base.png", "parede_v_var")
+        wall_vr_base, wall_vr_vars = _load_wall_set("parede_v_right_base.png", "parede_v_right_var")
+
+        corner_se = SpriteManager.get_structure_sprite("parede_canto_se.png")
+        corner_sd = SpriteManager.get_structure_sprite("parede_canto_sd.png")
+        corner_ie = SpriteManager.get_structure_sprite("parede_canto_ie.png")
+        corner_id = SpriteManager.get_structure_sprite("parede_canto_id.png")
+
+        jamb_h_esq = SpriteManager.get_structure_sprite("batente_h_esq.png")
+        jamb_h_dir = SpriteManager.get_structure_sprite("batente_h_dir.png")
+        jamb_ht_esq = SpriteManager.get_structure_sprite("batente_h_top_esq.png")
+        jamb_ht_dir = SpriteManager.get_structure_sprite("batente_h_top_dir.png")
+        jamb_v_topo = SpriteManager.get_structure_sprite("batente_v_topo.png")
+        jamb_v_base = SpriteManager.get_structure_sprite("batente_v_base.png")
+        jamb_vr_topo = SpriteManager.get_structure_sprite("batente_v_r_topo.png")
+        jamb_vr_base = SpriteManager.get_structure_sprite("batente_v_r_base.png")
+
+        # Identify which face of a room each perimeter tile belongs to so the inner rail faces inward
+        room_side = {}
+        for rm in self.rooms:
+            for (bx, by, bw, bh) in rm.bounds:
+                for x in range(bx + 1, bx + bw - 1):
+                    room_side.setdefault((x, by), "top")
+                    room_side.setdefault((x, by + bh - 1), "bot")
+                for y in range(by + 1, by + bh - 1):
+                    room_side.setdefault((bx, y), "left")
+                    room_side.setdefault((bx + bw - 1, y), "right")
+
+        door_jambs = {}
+        for door in self.doors:
+            dx = door.rect.x // TILE_SIZE
+            dy = door.rect.y // TILE_SIZE
+            if door.orientation == "horizontal":
+                on_top = room_side.get((dx - 1, dy)) == "top" or room_side.get((dx + 1, dy)) == "top"
+                jl = jamb_ht_esq if (on_top and jamb_ht_esq is not None) else jamb_h_esq
+                jr = jamb_ht_dir if (on_top and jamb_ht_dir is not None) else jamb_h_dir
+                if jl is not None:
+                    door_jambs[(dx - 1, dy)] = jl
+                if jr is not None:
+                    door_jambs[(dx + 1, dy)] = jr
+            else:
+                on_right = room_side.get((dx, dy - 1)) == "right" or room_side.get((dx, dy + 1)) == "right"
+                jt = jamb_vr_topo if (on_right and jamb_vr_topo is not None) else jamb_v_topo
+                jb = jamb_vr_base if (on_right and jamb_vr_base is not None) else jamb_v_base
+                if jt is not None:
+                    door_jambs[(dx, dy - 1)] = jt
+                if jb is not None:
+                    door_jambs[(dx, dy + 1)] = jb
 
         for y in range(self.height_tiles):
             row = self.grid[y]
@@ -1076,8 +1183,60 @@ class GameMap:
                     py = y * TILE_SIZE
                     block = pygame.Rect(px, py, TILE_SIZE, TILE_SIZE)
                     self._tile_rect_cache[(x, y)] = block
-                    pygame.draw.rect(surf, COLOR_WALL, block)
-                    pygame.draw.rect(surf, COLOR_WALL_BORDER, block, width=2)
+                    has_left = x > 0 and row[x - 1] == 1
+                    has_right = x + 1 < self.width_tiles and row[x + 1] == 1
+                    has_up = y > 0 and self.grid[y - 1][x] == 1
+                    has_down = y + 1 < self.height_tiles and self.grid[y + 1][x] == 1
+                    is_vertical = (has_up or has_down) and not (has_left or has_right)
+
+                    jamb_surf = door_jambs.get((x, y))
+                    corner_surf = None
+                    if jamb_surf is None:
+                        if not has_left and not has_up and has_right and has_down:
+                            corner_surf = corner_se
+                        elif not has_right and not has_up and has_left and has_down:
+                            corner_surf = corner_sd
+                        elif not has_left and not has_down and has_right and has_up:
+                            corner_surf = corner_ie
+                        elif not has_right and not has_down and has_left and has_up:
+                            corner_surf = corner_id
+
+                    side = room_side.get((x, y))
+                    if side is None:
+                        if is_vertical:
+                            if x + 1 < self.width_tiles and row[x + 1] == 0:
+                                side = "left"
+                            elif x > 0 and row[x - 1] == 0:
+                                side = "right"
+                        else:
+                            if y + 1 < self.height_tiles and self.grid[y + 1][x] == 0:
+                                side = "top"
+                            elif y > 0 and self.grid[y - 1][x] == 0:
+                                side = "bot"
+
+                    if jamb_surf is not None:
+                        surf.blit(jamb_surf, (px, py))
+                    elif corner_surf is not None:
+                        surf.blit(corner_surf, (px, py))
+                    elif is_vertical and wall_v_base is not None:
+                        b_use, v_use = (wall_vr_base, wall_vr_vars) if (side == "right" and wall_vr_base is not None) else (wall_v_base, wall_v_vars)
+                        h = ((x * 73856093) ^ (y * 19349663)) & 0xFFFFFFFF
+                        if v_use and (h % 100) >= 75:
+                            tile_surf = v_use[(h // 100) % len(v_use)]
+                        else:
+                            tile_surf = b_use
+                        surf.blit(tile_surf, (px, py))
+                    elif wall_base is not None:
+                        b_use, v_use = (wall_top_base, wall_top_vars) if (side == "top" and wall_top_base is not None) else (wall_base, wall_vars)
+                        h = ((x * 73856093) ^ (y * 19349663)) & 0xFFFFFFFF
+                        if v_use and (h % 100) >= 75:
+                            tile_surf = v_use[(h // 100) % len(v_use)]
+                        else:
+                            tile_surf = b_use
+                        surf.blit(tile_surf, (px, py))
+                    else:
+                        pygame.draw.rect(surf, COLOR_WALL, block)
+                        pygame.draw.rect(surf, COLOR_WALL_BORDER, block, width=2)
                     if run_start is None:
                         run_start = x
                 else:

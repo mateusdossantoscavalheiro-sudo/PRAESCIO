@@ -21,7 +21,7 @@ class InteractiveTask:
     def __init__(self, x, y, name, task_type, sequence_order=0, room_ref=None, wall_dir="up"):
         if task_type == "DOCUMENT":
             self.rect = pygame.Rect(x, y, TILE_SIZE * 2, TILE_SIZE)
-        elif task_type == "VALVE":
+        elif task_type in ("VALVE", "PANEL"):
             self.rect = pygame.Rect(x, y, TILE_SIZE, TILE_SIZE)
         else:
             self.rect = pygame.Rect(x, y, 30, 30)
@@ -47,14 +47,20 @@ class InteractiveTask:
         return None
 
     def draw(self, surface, camera_offset, font):
-        if self.completed and self.task_type not in ("DOCUMENT", "VALVE"):
+        if self.completed and self.task_type not in ("DOCUMENT", "VALVE", "PANEL"):
             return
 
         r = self.rect.move(camera_offset)
 
         if self.task_type == "PANEL":
-            pygame.draw.rect(surface, (230, 180, 40), r, border_radius=4)
-            pygame.draw.rect(surface, (255, 255, 255), r, width=2, border_radius=4)
+            p_state = "fechado" if self.completed else "aberto"
+            p_dir = _WALL_DIR_SPRITE.get(self.wall_dir, "cima")
+            p_surf = SpriteManager.get_structure_sprite(f"painel_{p_dir}_{p_state}.png")
+            if p_surf is not None:
+                surface.blit(p_surf, (r.centerx - p_surf.get_width() // 2, r.centery - p_surf.get_height() // 2))
+            else:
+                pygame.draw.rect(surface, (230, 180, 40), r, border_radius=4)
+                pygame.draw.rect(surface, (255, 255, 255), r, width=2, border_radius=4)
         elif self.task_type == "DOCUMENT":
             suffix = "vazia" if self.completed else "doc"
             desk_surf = SpriteManager.get_structure_sprite(f"mesa_{self.desk_variant}_{suffix}.png")
@@ -227,7 +233,7 @@ class NightManager:
                     room = sorted_rooms[(i + 1) % len(sorted_rooms)]
 
                 wall_dir = "up"
-                if obj.task_type == "VALVE":
+                if obj.task_type in ("VALVE", "PANEL"):
                     tx, ty, w_dir = game_map.get_strict_wall_position(room)
                     if w_dir is None:
                         for alt_room in sorted_rooms:

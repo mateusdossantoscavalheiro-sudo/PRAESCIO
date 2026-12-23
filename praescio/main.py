@@ -14,6 +14,8 @@ from world.menu import MenuManager, LoadingScreen, friendly_key_name
 from world.dev_auth import DevAuthManager
 from world.updater import UpdateChecker
 from world.i18n import t as tr
+from world.renderer import WorldRenderer
+from world.input_handler import handle_interact_press
 from world.map import GameMap
 from world.lighting import LightingSystem
 from world.clock import ShiftClock
@@ -54,6 +56,7 @@ qte_font = pygame.font.SysFont("Arial", 16, bold=True)
 
 lighting = LightingSystem()
 lighting.update_resolution(logical_w, logical_h)
+renderer = WorldRenderer()
 night_manager = NightManager()
 ui = UIManager()
 ui.update_resolution(logical_w, logical_h)
@@ -79,6 +82,7 @@ loading_screen = LoadingScreen(sound_system=sound_system)
 LIGHT_DROP_ITEMS = {"FLASHLIGHT", "REPAIR_KIT", "CAMERA_FUSE", "PADLOCK"}
 
 app_state = "MENU"  # "MENU", "PLAYING", "PAUSED"
+paused_mouse_pos = (0, 0)
 
 game_map = None
 player = None
@@ -120,8 +124,10 @@ last_locker_grunt = None
 def focus_camera_on_player_now():
     global camera_x, camera_y
     if player and game_map:
-        camera_x = float(max(0, min(player.rect.centerx - logical_w // 2, game_map.total_width - logical_w)))
-        camera_y = float(max(0, min(player.rect.centery - logical_h // 2, game_map.total_height - logical_h)))
+        ws, _ = renderer.get_world_surface(logical_w, logical_h)
+        vw, vh = ws.get_size()
+        camera_x = float(max(0, min(player.rect.centerx - vw // 2, game_map.total_width - vw)))
+        camera_y = float(max(0, min(player.rect.centery - vh // 2, game_map.total_height - vh)))
 
 
 def prepare_shift(night_number, reset_volatile_ai=False):
@@ -250,12 +256,18 @@ def action_quit():
 
 def action_resume_pause():
     global app_state
+    pygame.mixer.unpause()
+    if pygame.mixer.music.get_busy():
+        pygame.mixer.music.unpause()
     app_state = "PLAYING"
     menu.current_screen = "MAIN"
 
 
 def action_return_menu():
     global app_state, debug_panel_mode, monster_frozen
+    pygame.mixer.unpause()
+    if pygame.mixer.music.get_busy():
+        pygame.mixer.music.unpause()
     sound_system.stop_all_loops(fade_ms=80)
     app_state = "MENU"
     menu.current_screen = "MAIN"
@@ -350,13 +362,11 @@ while running:
                 if not dev_auth.handle_event(event, ev_pos):
                     menu.handle_event(event, ev_pos, MENU_CALLBACKS, pause_mode=True)
 
-        camera_offset = (-round(camera_x), -round(camera_y))
-        player_room = game_map.get_current_room(player.rect.center)
-        screen.fill(COLOR_BACKGROUND)
-        game_map.draw(screen, camera_offset, player_room)
-        entity.draw(screen, camera_offset, player_room, game_map)
-        player.draw(screen, camera_offset)
-        lighting.apply_room_masking(screen, game_map.rooms, player_room, camera_offset)
+        power_on = main_generator.is_on if main_generator else False
+        renderer.render_paused_world(
+            screen, logical_w, logical_h, game_map, entity, player,
+            lighting, camera_x, camera_y, paused_mouse_pos, cameras_active, power_on,
+        )
         menu.draw(screen, mouse_pos, MENU_CALLBACKS, global_agent=global_agent, pause_mode=True)
         dev_auth.draw(screen, mouse_pos)
         display_mgr.present_frame()
@@ -525,10 +535,13 @@ while running:
                     forcing_door = None
                 elif not shift_clock.victory and not player.dead_from_gas and not entity.captured_player:
                     app_state = "PAUSED"
+                    paused_mouse_pos = mouse_pos
+                    pygame.mixer.pause()
+                    if pygame.mixer.music.get_busy():
+                        pygame.mixer.music.pause()
                     menu.current_screen = "PAUSE"
                     holding_interact = False
                     night_manager.active_task = None
-                    sound_system.stop_all_loops(fade_ms=80)
                 continue
 
             if qte_minigame.active:
@@ -645,169 +658,22 @@ while running:
 
                 elif event.key == ctrls["interact"]:
                     holding_interact = True
-                    selected_item = player.selected_item()
-
-                    if night_manager.incinerator and night_manager.incinerator.is_near(player.rect.center, INTERACTION_DISTANCE):
-                        if selected_item and selected_item.name == "TRASH_BAG":
-                            player.drop_active_item()
-                            night_manager.incinerator.has_trash = True
-                            night_manager.record_progress("TRASH")
-                            telemetry.record_event("TASK_COMPLETED", task_type="TRASH")
-                            sound_system.emit_sound(
-                                "TRASH",
-                                night_manager.incinerator.rect.centerx,
-                                night_manager.incinerator.rect.centery,
-                            )
-                            continue
-                        elif any(it.name == "TRASH_BAG" for it in player.inventory):
-                            popup_message = tr("pop.sel_lixo")
-                            popup_time_left = 1.8
-                            continue
-
-                    interacted_task = False
-                    for task_obj in night_manager.physical_tasks:
-                        if not task_obj.completed and task_obj.rect.inflate(30, 30).collidepoint(player.rect.center):
-                            if task_obj.task_type == "PANEL":
-                                night_manager.active_task = task_obj
-
-                            elif task_obj.task_type == "DOCUMENT":
-                                task_obj.completed = True
-                                night_manager.record_progress("DOCUMENT")
-                                telemetry.record_event("TASK_COMPLETED", task_type="DOCUMENT")
-                                sound_system.play_ui_sfx("DOCUMENT_PICKUP")
-
-                            elif task_obj.task_type == "OIL":
-                                if selected_item and selected_item.name == "SQUEEGEE":
-                                    task_obj.completed = True
-                                    night_manager.record_progress("OIL")
-                                    telemetry.record_event("TASK_COMPLETED", task_type="OIL")
-                                    sound_system.emit_sound("MOP", task_obj.rect.centerx, task_obj.rect.centery)
-                                else:
-                                    popup_message = tr("pop.req_rodo")
-                                    popup_time_left = 1.8
-
-                            elif task_obj.task_type == "VALVE":
-                                if task_obj.sequence_order == night_manager.expected_valve:
-                                    task_obj.completed = True
-                                    night_manager.expected_valve += 1
-                                    night_manager.record_progress("VALVE")
-                                    telemetry.record_event("TASK_COMPLETED", task_type="VALVE")
-                                    sound_system.emit_sound("VALVE", task_obj.rect.centerx, task_obj.rect.centery)
-                                else:
-                                    popup_message = tr("pop.valvula_errada", n=night_manager.expected_valve)
-                                    popup_time_left = 2.0
-
-                            elif task_obj.task_type == "TRASH":
-                                if player.can_collect():
-                                    task_obj.completed = True
-                                    bag = InteractableObject(task_obj.rect.x, task_obj.rect.y, 0.5, 0.5, "TRASH_BAG", COLOR_TRASH_BAG, collectible=True)
-                                    player.add_item(bag)
-                                    telemetry.record_event("ITEM_COLLECTED", name="TRASH_BAG", obj_id=id(bag))
-                                    sound_system.emit_sound("TRASH", task_obj.rect.centerx, task_obj.rect.centery)
-                                else:
-                                    popup_message = tr("pop.inv_cheio")
-                                    popup_time_left = 1.6
-
-                            interacted_task = True
-                            break
-
-                    if interacted_task:
-                        continue
-
-                    px_j, py_j = player.rect.center
-                    inter_room = game_map.get_current_room((px_j, py_j))
-                    candidates = [
-                        obj for obj in game_map.interactables
-                        if obj.is_near((px_j, py_j), INTERACTION_DISTANCE)
-                        and (isinstance(obj, Door) or game_map.get_current_room(obj.rect.center) == inter_room)
-                    ]
-                    candidates.sort(key=lambda o: (o.rect.centerx - px_j) ** 2 + (o.rect.centery - py_j) ** 2)
-
-                    for obj in candidates:
-                        if isinstance(obj, SecurityTerminal):
-                            if not power_on:
-                                popup_message = tr("pop.sem_energia")
-                                popup_time_left = 2.0
-                            else:
-                                cameras_active = True
-                                cctv_static_timer = SWITCH_STATIC_DURATION
-                                sound_system.play_ui_sfx("CCTV_STATIC")
-                                telemetry.record_event("CCTV_OPENED", via="TERMINAL")
-                            break
-
-                        elif isinstance(obj, SurveillanceCamera):
-                            if obj.broken:
-                                if selected_item and selected_item.name == "CAMERA_FUSE":
-                                    obj.repair()
-                                    player.drop_active_item()
-                                    telemetry.record_event("CAMERA_REPAIRED")
-                                    sound_system.emit_sound("CAMERA_REPAIRED", obj.rect.centerx, obj.rect.centery)
-                                else:
-                                    popup_message = tr("pop.req_fusivel")
-                                    popup_time_left = 2.0
-                            break
-
-                        elif isinstance(obj, VentilationDuct):
-                            if obj.broken:
-                                if selected_item and selected_item.name == "REPAIR_KIT":
-                                    obj.repair()
-                                    player.drop_active_item()
-                                    telemetry.record_event("VENT_REPAIRED")
-                                    sound_system.emit_sound("VENT_REPAIRED", obj.rect.centerx, obj.rect.centery)
-                                else:
-                                    popup_message = tr("pop.req_kit")
-                                    popup_time_left = 2.0
-                            elif vent_transport_cooldown == 0.0:
-                                obj.open = True
-                                sound_system.emit_sound("VENT_OPEN", obj.rect.centerx, obj.rect.centery)
-                                selected_vent = obj
-                            break
-
-                        elif isinstance(obj, Locker):
-                            if player.locker_lockout_timer > 0:
-                                popup_message = tr("pop.armarios_bloq", seg=int(player.locker_lockout_timer))
-                                popup_time_left = 1.8
-                            else:
-                                saw_enter = entity.saw_player_enter_locker(obj, game_map, power_on)
-                                obj.enter(player)
-                                current_locker = obj
-                                telemetry.record_event("LOCKER_ENTERED")
-                                sound_system.emit_sound("LOCKER_ENTER", obj.rect.centerx, obj.rect.centery)
-                                if saw_enter:
-                                    entity.register_seen_locker(obj, game_map)
-                            break
-
-                        elif isinstance(obj, Door):
-                            if selected_item and selected_item.name == "PADLOCK" and not obj.open and not obj.locked:
-                                obj.lock()
-                                player.drop_active_item()
-                                telemetry.record_event("DOOR_ACTION", action="LOCKED")
-                                sound_system.emit_sound("DOOR_LOCK", obj.rect.centerx, obj.rect.centery)
-                            elif obj.locked:
-                                forcing_door = obj
-                                sound_system.emit_sound("DOOR_FORCE", obj.rect.centerx, obj.rect.centery, play_audio=False)
-                            else:
-                                res = obj.toggle()
-                                telemetry.record_event("DOOR_ACTION", action=res)
-                                door_sfx = "DOOR_OPEN" if res == "OPENED" else "DOOR_CLOSE"
-                                sound_system.emit_sound(door_sfx, obj.rect.centerx, obj.rect.centery)
-                            break
-
-                        elif isinstance(obj, Generator):
-                            if not obj.is_on:
-                                qte_minigame.start(obj)
-                            break
-
-                        elif obj.collectible:
-                            if player.can_collect():
-                                game_map.interactables.remove(obj)
-                                player.add_item(obj)
-                                telemetry.record_event("ITEM_COLLECTED", name=obj.name, obj_id=id(obj))
-                                sound_system.play_ui_sfx("ITEM_PICKUP")
-                            else:
-                                popup_message = tr("pop.inv_cheio")
-                                popup_time_left = 1.6
-                            break
+                    res_upd = handle_interact_press(
+                        player, entity, game_map, night_manager, telemetry, sound_system,
+                        qte_minigame, power_on, vent_transport_cooldown, SWITCH_STATIC_DURATION,
+                    )
+                    if "popup_message" in res_upd:
+                        popup_message = res_upd["popup_message"]
+                        popup_time_left = res_upd["popup_time_left"]
+                    if "cameras_active" in res_upd:
+                        cameras_active = res_upd["cameras_active"]
+                        cctv_static_timer = res_upd["cctv_static_timer"]
+                    if "selected_vent" in res_upd:
+                        selected_vent = res_upd["selected_vent"]
+                    if "current_locker" in res_upd:
+                        current_locker = res_upd["current_locker"]
+                    if "forcing_door" in res_upd:
+                        forcing_door = res_upd["forcing_door"]
 
     # -------------------------------------------------------------------------
     # SHIFT PHYSICS & LOGIC UPDATE
@@ -1154,19 +1020,22 @@ while running:
     if cctv_static_timer > 0:
         cctv_static_timer = max(0.0, cctv_static_timer - dt)
 
+    world_surf, _ = renderer.get_world_surface(logical_w, logical_h)
+    view_w, view_h = world_surf.get_size()
+
     if cameras_active and len(game_map.cameras) > active_camera_idx:
         focus_cam = game_map.cameras[active_camera_idx]
-        camera_x = float(focus_cam.rect.centerx - logical_w // 2)
-        camera_y = float(focus_cam.rect.centery - logical_h // 2)
+        camera_x = float(focus_cam.rect.centerx - view_w // 2)
+        camera_y = float(focus_cam.rect.centery - view_h // 2)
     else:
-        target_cam_x = player.rect.centerx - logical_w // 2
-        target_cam_y = player.rect.centery - logical_h // 2
+        target_cam_x = player.rect.centerx - view_w // 2
+        target_cam_y = player.rect.centery - view_h // 2
         smooth = min(1.0, 7.0 * dt)
         camera_x += (target_cam_x - camera_x) * smooth
         camera_y += (target_cam_y - camera_y) * smooth
 
-    camera_x = max(0, min(camera_x, game_map.total_width - logical_w))
-    camera_y = max(0, min(camera_y, game_map.total_height - logical_h))
+    camera_x = max(0, min(camera_x, game_map.total_width - view_w))
+    camera_y = max(0, min(camera_y, game_map.total_height - view_h))
     camera_offset = (-round(camera_x), -round(camera_y))
 
     cur_item = player.selected_item()
@@ -1203,30 +1072,7 @@ while running:
     # -------------------------------------------------------------------------
     # WORLD & ADAPTIVE UI RENDERING
     # -------------------------------------------------------------------------
-    screen.fill(COLOR_BACKGROUND)
-    game_map.draw(screen, camera_offset, visible_room)
-
-    vis_rect = pygame.Rect(-camera_offset[0] - 64, -camera_offset[1] - 64, logical_w + 128, logical_h + 128)
-
-    if night_manager.incinerator:
-        inc_room = night_manager.incinerator.room_ref
-        if inc_room == visible_room and vis_rect.colliderect(night_manager.incinerator.rect):
-            night_manager.incinerator.draw(screen, camera_offset)
-
-    for task_obj in night_manager.physical_tasks:
-        if (not task_obj.completed or task_obj.task_type in ("DOCUMENT", "VALVE")) and task_obj.room_ref == visible_room and vis_rect.colliderect(task_obj.rect):
-            task_obj.draw(screen, camera_offset, ui.font_slot)
-
-    if debug_panel_mode == "MONSTER_AI":
-        sound_system.draw_world_waves(screen, camera_offset)
-    entity.draw(screen, camera_offset, visible_room, game_map)
-    player.draw(screen, camera_offset)
-
-    if not cameras_active:
-        lighting.render_darkness_and_flashlight(screen, player_screen_pos, mouse_pos, flashlight_active, power_on)
-    lighting.apply_room_masking(screen, game_map.rooms, visible_room, camera_offset)
-
-    if (
+    show_prompts = (
         not cameras_active
         and not player.hidden
         and vent_transition is None
@@ -1238,11 +1084,13 @@ while running:
         and not shift_clock.victory
         and not player.dead_from_gas
         and not entity.captured_player
-    ):
-        ui.draw_proximity_indicators(
-            screen, camera_offset, game_map, night_manager, player,
-            visible_room, ctrls, power_on, vent_cooldown=vent_transport_cooldown,
-        )
+    )
+    renderer.render_playing_world(
+        screen, logical_w, logical_h, game_map, night_manager, entity, player,
+        lighting, sound_system, ui, camera_offset, visible_room, player_screen_pos,
+        mouse_pos, flashlight_active, power_on, cameras_active, debug_panel_mode,
+        show_prompts, ctrls, vent_transport_cooldown,
+    )
 
     if gas_active and not cameras_active:
         ui.draw_gas_fog(screen, gas_wave_phase)

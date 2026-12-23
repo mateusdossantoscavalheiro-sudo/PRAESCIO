@@ -99,9 +99,13 @@ class Door(InteractableObject):
         self.force_progress = 0.0
         self.orientation = orientation
 
-    def toggle(self):
+    def toggle(self, blocking_rects=None):
         if self.locked:
             return "LOCKED"
+        if self.open and blocking_rects:
+            for r in blocking_rects:
+                if self.rect.colliderect(r):
+                    return "BLOCKED"
         self.open = not self.open
         self.color = COLOR_DOOR_OPEN if self.open else COLOR_DOOR
         return "OPENED" if self.open else "CLOSED"

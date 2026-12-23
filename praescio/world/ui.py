@@ -49,9 +49,18 @@ class UIManager:
         self.update_resolution(SCREEN_WIDTH, SCREEN_HEIGHT)
 
     def update_resolution(self, width, height):
-        """Recreate fullscreen surfaces at the exact logical resolution."""
+        """Recreate fullscreen surfaces and scale crisp native UI fonts for the resolution."""
         self.screen_w = width
         self.screen_h = height
+        s = max(1.10, min(1.75, height / 540.0))
+        self.font_popup = pygame.font.SysFont("Arial", round(18 * s), bold=True)
+        self.font_slot = pygame.font.SysFont("Arial", round(12 * s), bold=True)
+        self.font_menu = pygame.font.SysFont("Arial", round(13 * s), bold=True)
+        self.font_f3 = pygame.font.SysFont("Consolas", round(11 * s), bold=True)
+        self.font_f3_title = pygame.font.SysFont("Consolas", round(12 * s), bold=True)
+        self.font_cctv = pygame.font.SysFont("Arial", round(22 * s), bold=True)
+        self.font_victory = pygame.font.SysFont("Arial", round(36 * s), bold=True)
+        self._text_cache.clear()
 
         self.gas_surf = pygame.Surface((width, height))
         if pygame.display.get_surface() is not None:
@@ -284,24 +293,26 @@ class UIManager:
 
     def draw_status_bars(self, surface, player, gas_active, y_base=68):
         """Draw stamina/gas bars and return the bottom Y coordinate to anchor F3 without overlap."""
-        # 1. Stamina bar
+        # 1. Stamina label + bar (dynamically spaced for any scaled font height)
+        stamina_txt = self._txt(self.font_slot, t("ui.exausto") if player.exhausted else t("ui.folego"), (230, 230, 240))
+        lbl_y = y_base + 4
+        bar_y = lbl_y + stamina_txt.get_height() + 4
+        surface.blit(stamina_txt, (20, lbl_y))
+
         stamina_w = 180
         stamina_pct = player.stamina / player.max_stamina
-        bg_rect = pygame.Rect(20, y_base, stamina_w, 12)
-        fg_rect = pygame.Rect(20, y_base, int(stamina_w * stamina_pct), 12)
+        bg_rect = pygame.Rect(20, bar_y, stamina_w, 12)
+        fg_rect = pygame.Rect(20, bar_y, int(stamina_w * stamina_pct), 12)
 
         stamina_color = (220, 70, 70) if player.exhausted else (210, 190, 60) if player.sprinting else (80, 160, 230)
         pygame.draw.rect(surface, (30, 30, 35), bg_rect, border_radius=3)
         pygame.draw.rect(surface, stamina_color, fg_rect, border_radius=3)
         pygame.draw.rect(surface, (200, 205, 215), bg_rect, width=1, border_radius=3)
 
-        stamina_txt = self._txt(self.font_slot, t("ui.exausto") if player.exhausted else t("ui.folego"), (230, 230, 240))
-        surface.blit(stamina_txt, (25, y_base - 16))
-
-        y_end = y_base + 16
+        y_end = bar_y + 16
 
         # 2. Suffocation / Gas mask filter bar
-        gas_y = y_base + 20
+        gas_y = y_end + 4
         if gas_active and not player.wearing_mask:
             bar_w = 180
             air_pct = player.suffocation_timer / SUFFOCATION_TIME_NO_MASK
@@ -312,7 +323,7 @@ class UIManager:
             pygame.draw.rect(surface, (255, 255, 255), air_bg, width=2, border_radius=4)
             air_txt = self._txt(self.font_slot, t("ui.asfixia"), (240, 240, 240))
             surface.blit(air_txt, (25, gas_y + 18))
-            y_end = gas_y + 36
+            y_end = gas_y + 20 + air_txt.get_height()
 
         elif player.wearing_mask:
             bar_w = 180
@@ -324,7 +335,7 @@ class UIManager:
             pygame.draw.rect(surface, (255, 255, 255), f_bg, width=2, border_radius=4)
             filter_txt = self._txt(self.font_slot, t("ui.filtro_mascara", pct=int(filter_pct * 100)), (240, 240, 240))
             surface.blit(filter_txt, (25, gas_y + 18))
-            y_end = gas_y + 36
+            y_end = gas_y + 20 + filter_txt.get_height()
 
         # 3. Panic lockout warning
         if player.locker_lockout_timer > 0:
@@ -334,7 +345,7 @@ class UIManager:
                 (240, 80, 80),
             )
             surface.blit(lock_txt, (20, y_end + 4))
-            y_end += 20
+            y_end += lock_txt.get_height() + 8
 
         return y_end
 
@@ -1034,8 +1045,18 @@ class UIManager:
 
     def draw_proximity_indicators(
         self, surface, camera_offset, game_map, night_manager, player,
-        visible_room, controls, power_on, vent_cooldown=0.0
+        visible_room, controls, power_on, vent_cooldown=0.0, zoom=1.0
     ):
+        def _zrect(rect):
+            if zoom == 1.0:
+                return rect.move(camera_offset)
+            return pygame.Rect(
+                round((rect.x + camera_offset[0]) * zoom),
+                round((rect.y + camera_offset[1]) * zoom),
+                round(rect.width * zoom),
+                round(rect.height * zoom),
+            )
+
         LABEL_DIST = 185.0
         FULL_FADE_DIST = 125.0
         px_j, py_j = player.rect.center
@@ -1049,7 +1070,7 @@ class UIManager:
                 continue
 
             dist = math.hypot(obj.rect.centerx - px_j, obj.rect.centery - py_j)
-            r = obj.rect.move(camera_offset)
+            r = _zrect(obj.rect)
 
             if isinstance(obj, SurveillanceCamera) and dist <= LABEL_DIST:
                 alpha = 255 if dist <= FULL_FADE_DIST else int(255 * (1.0 - (dist - FULL_FADE_DIST) / (LABEL_DIST - FULL_FADE_DIST)))
@@ -1099,7 +1120,7 @@ class UIManager:
         inc = night_manager.incinerator
         if inc is not None and inc.room_ref == visible_room:
             if inc.is_near((px_j, py_j), INTERACTION_DISTANCE) and item_name == "TRASH_BAG":
-                r = inc.rect.move(camera_offset)
+                r = _zrect(inc.rect)
                 self._draw_fixed_bottom_prompt(surface, r.centerx, r.bottom, k_inter, t("prompt.incinerar"), border_color=(255, 165, 80))
 
         # 3. PHYSICAL TASKS
@@ -1110,7 +1131,7 @@ class UIManager:
                 continue
 
             dist = math.hypot(task_item.rect.centerx - px_j, task_item.rect.centery - py_j)
-            r = task_item.rect.move(camera_offset)
+            r = _zrect(task_item.rect)
 
             if task_item.task_type == "VALVE" and dist <= LABEL_DIST:
                 alpha = 255 if dist <= FULL_FADE_DIST else int(255 * (1.0 - (dist - FULL_FADE_DIST) / (LABEL_DIST - FULL_FADE_DIST)))

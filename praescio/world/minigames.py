@@ -1,3 +1,4 @@
+import array
 import math
 import random
 import pygame
@@ -7,6 +8,35 @@ from config import (
     HEARTBEAT_PULSE_SPEED, COLOR_HEART,
 )
 from world.i18n import t
+from world.sprites import SpriteManager
+
+
+_BLIP_CACHE = {}
+
+
+def _play_qte_blip(freq=880, duration_ms=90, volume=0.25):
+    """Generate and play a short procedural sine-wave blip for QTE hit feedback."""
+    try:
+        mixer_init = pygame.mixer.get_init()
+        if not mixer_init:
+            return
+        sample_rate, _size, channels = mixer_init
+        key = (freq, duration_ms, sample_rate, channels)
+        sound = _BLIP_CACHE.get(key)
+        if sound is None:
+            n_samples = max(1, int(sample_rate * (duration_ms / 1000.0)))
+            buf = array.array("h")
+            for i in range(n_samples):
+                t_sec = i / sample_rate
+                env = max(0.0, 1.0 - (i / n_samples))
+                val = int(32767 * volume * env * math.sin(2.0 * math.pi * freq * t_sec))
+                for _ in range(channels):
+                    buf.append(val)
+            sound = pygame.mixer.Sound(buffer=buf.tobytes())
+            _BLIP_CACHE[key] = sound
+        sound.play()
+    except Exception:
+        pass
 
 
 class GeneratorMinigame:
@@ -45,9 +75,11 @@ class GeneratorMinigame:
                 self.active = False
                 if self.generator_ref:
                     self.generator_ref.turn_on()
+                _play_qte_blip(1120, 140)
                 return "COMPLETED"
             else:
                 self._roll_new_zone()
+                _play_qte_blip(880, 90)
                 return "HIT"
         else:
             self.active = False
@@ -105,9 +137,13 @@ class HeartbeatMinigame:
         self.active = False
         self.locker_ref = None
         self.progress = 0.0
-        self.time_limit = 6.0
-        self.time_remaining = 6.0
+        self.time_limit = 5.0
+        self.time_remaining = 5.0
         self.wave_x = 0.0
+        self.zone_pos = 0.5
+        self.zone_width = 0.24
+        self.zone_speed = 0.55
+        self.zone_dir = 1.0
         self._warn_cache = None
         self._warn_surf = None
 
@@ -117,6 +153,9 @@ class HeartbeatMinigame:
         self.progress = 0.0
         self.time_remaining = self.time_limit
         self.wave_x = 0.0
+        self.zone_pos = random.uniform(0.15, 0.60)
+        self.zone_speed = 0.55
+        self.zone_dir = random.choice((-1.0, 1.0))
 
     def update(self, dt):
         if not self.active:
@@ -124,6 +163,16 @@ class HeartbeatMinigame:
 
         self.time_remaining -= dt
         self.wave_x += HEARTBEAT_PULSE_SPEED * dt
+
+        # Move the green calm zone smoothly back and forth
+        self.zone_pos += self.zone_dir * self.zone_speed * dt
+        max_pos = 1.0 - self.zone_width - 0.04
+        if self.zone_pos <= 0.04:
+            self.zone_pos = 0.04
+            self.zone_dir = 1.0
+        elif self.zone_pos >= max_pos:
+            self.zone_pos = max_pos
+            self.zone_dir = -1.0
 
         if self.time_remaining <= 0:
             self.active = False
@@ -135,12 +184,17 @@ class HeartbeatMinigame:
         if not self.active:
             return None
 
-        sine = math.sin(self.wave_x)
-        if sine > 0.65:
+        marker_norm = (math.sin(self.wave_x) + 1.0) / 2.0
+        if self.zone_pos <= marker_norm <= (self.zone_pos + self.zone_width):
             self.progress += 34.0
             if self.progress >= 100.0:
                 self.active = False
+                _play_qte_blip(1180, 140)
                 return "CALMED"
+            self.time_remaining = self.time_limit
+            self.zone_pos = random.uniform(0.08, 1.0 - self.zone_width - 0.08)
+            self.zone_speed = min(0.95, self.zone_speed + 0.12)
+            _play_qte_blip(920, 90)
             return "GOOD_RHYTHM"
         else:
             self.active = False
@@ -160,21 +214,31 @@ class HeartbeatMinigame:
         pygame.draw.rect(surface, (15, 20, 22), bg_rect, border_radius=6)
         pygame.draw.rect(surface, COLOR_HEART, bg_rect, width=2, border_radius=6)
 
+        track_x = bg_rect.x + 15
+        track_w = box_w - 30
         sine = (math.sin(self.wave_x) + 1.0) / 2.0
-        marker_x = bg_rect.x + 15 + int(sine * (box_w - 30))
+        marker_x = track_x + int(sine * track_w)
 
-        calm_zone = pygame.Rect(bg_rect.x + int(box_w * 0.70), bg_rect.y + 12, int(box_w * 0.25), box_h - 24)
+        calm_x = track_x + int(self.zone_pos * track_w)
+        calm_w = max(18, int(self.zone_width * track_w))
+        calm_zone = pygame.Rect(calm_x, bg_rect.y + 12, calm_w, box_h - 24)
         pygame.draw.rect(surface, (40, 140, 80), calm_zone, border_radius=4)
 
         pygame.draw.line(surface, (255, 255, 255), (marker_x, bg_rect.y + 10), (marker_x, bg_rect.bottom - 10), width=4)
+
+        # Countdown timer bar above the box
+        t_ratio = max(0.0, min(1.0, self.time_remaining / self.time_limit))
+        t_color = (235, 190, 50) if t_ratio > 0.35 else (235, 60, 60)
+        t_rect = pygame.Rect(track_x, bg_rect.y - 8, int(t_ratio * track_w), 4)
+        pygame.draw.rect(surface, t_color, t_rect, border_radius=2)
 
         warn_str = t("mg.calma", tecla=key_label)
         if self._warn_cache != warn_str:
             self._warn_cache = warn_str
             self._warn_surf = font.render(warn_str, True, (240, 240, 240))
-        surface.blit(self._warn_surf, (cx - self._warn_surf.get_width() // 2, bg_rect.y - 26))
+        surface.blit(self._warn_surf, (cx - self._warn_surf.get_width() // 2, bg_rect.y - 30))
 
-        bar_rect = pygame.Rect(bg_rect.x + 15, bg_rect.bottom + 8, int((self.progress / 100.0) * (box_w - 30)), 6)
+        bar_rect = pygame.Rect(track_x, bg_rect.bottom + 8, int((self.progress / 100.0) * track_w), 6)
         pygame.draw.rect(surface, (80, 210, 130), bar_rect, border_radius=3)
 
 
@@ -404,33 +468,50 @@ class LockerStealthMinigame:
         # 3. Locker door slats (rips open outward during ANIM_FAIL)
         open_px = int((self.door_open_anim ** 1.4) * (sw * 0.55))
         if open_px < sw * 0.52:
-            num_slats = 7
-            v_margin = 56
-            usable_h = sh - v_margin * 2
-            step_y = usable_h // num_slats
-            slat_h = max(18, int(step_y * 0.42))
+            door_raw = SpriteManager.get_structure_sprite("armario_qte_porta.png")
+            if door_raw is not None:
+                cache_key = (sw, sh)
+                if getattr(self, "_door_cache_key", None) != cache_key:
+                    self._door_cache_key = cache_key
+                    self._door_scaled = pygame.transform.smoothscale(door_raw, (sw + 64, sh + 48))
+                door_surf = self._door_scaled
+                dx_base = -32 + (par_x // 4)
+                dy_base = -24 + (par_y // 4)
+                if open_px <= 0:
+                    surface.blit(door_surf, (dx_base, dy_base))
+                else:
+                    half_w = door_surf.get_width() // 2
+                    full_h = door_surf.get_height()
+                    surface.blit(door_surf, (dx_base - open_px, dy_base), area=pygame.Rect(0, 0, half_w, full_h))
+                    surface.blit(door_surf, (dx_base + half_w + open_px, dy_base), area=pygame.Rect(half_w, 0, door_surf.get_width() - half_w, full_h))
+            else:
+                num_slats = 7
+                v_margin = 56
+                usable_h = sh - v_margin * 2
+                step_y = usable_h // num_slats
+                slat_h = max(18, int(step_y * 0.42))
 
-            door_left = 48 - open_px
-            door_right = sw - 48 + open_px
+                door_left = 48 - open_px
+                door_right = sw - 48 + open_px
 
-            pygame.draw.rect(surface, (20, 23, 28), (0, 0, max(0, door_left), sh))
-            pygame.draw.rect(surface, (20, 23, 28), (min(sw, door_right), 0, sw, sh))
-            pygame.draw.rect(surface, (20, 23, 28), (0, 0, sw, v_margin))
-            pygame.draw.rect(surface, (20, 23, 28), (0, sh - v_margin, sw, v_margin))
+                pygame.draw.rect(surface, (20, 23, 28), (0, 0, max(0, door_left), sh))
+                pygame.draw.rect(surface, (20, 23, 28), (min(sw, door_right), 0, sw, sh))
+                pygame.draw.rect(surface, (20, 23, 28), (0, 0, sw, v_margin))
+                pygame.draw.rect(surface, (20, 23, 28), (0, sh - v_margin, sw, v_margin))
 
-            bar_w = max(0, (sw - 96) - open_px)
-            bar_x = 48 - open_px // 2
-            for i in range(num_slats + 1):
-                ry = v_margin + i * step_y - (step_y - slat_h) // 2 + (par_y // 3)
-                if bar_w > 0:
-                    bar_r = pygame.Rect(bar_x, ry, bar_w, step_y - slat_h)
-                    pygame.draw.rect(surface, (28, 32, 39), bar_r)
-                    pygame.draw.rect(surface, (48, 54, 65), bar_r, width=1)
+                bar_w = max(0, (sw - 96) - open_px)
+                bar_x = 48 - open_px // 2
+                for i in range(num_slats + 1):
+                    ry = v_margin + i * step_y - (step_y - slat_h) // 2 + (par_y // 3)
+                    if bar_w > 0:
+                        bar_r = pygame.Rect(bar_x, ry, bar_w, step_y - slat_h)
+                        pygame.draw.rect(surface, (28, 32, 39), bar_r)
+                        pygame.draw.rect(surface, (48, 54, 65), bar_r, width=1)
 
-            if bar_w > 20:
-                col_x = cx + (par_x // 3) - 10 - open_px // 4
-                pygame.draw.rect(surface, (24, 28, 34), (col_x, v_margin, 20, usable_h))
-                pygame.draw.rect(surface, (45, 50, 60), (col_x, v_margin, 20, usable_h), width=1)
+                if bar_w > 20:
+                    col_x = cx + (par_x // 3) - 10 - open_px // 4
+                    pygame.draw.rect(surface, (24, 28, 34), (col_x, v_margin, 20, usable_h))
+                    pygame.draw.rect(surface, (45, 50, 60), (col_x, v_margin, 20, usable_h), width=1)
 
         # 4. Gaze exposure warning border + posture indicator
         if self.exposure > 0.04 and self.phase == "ACTIVE":
