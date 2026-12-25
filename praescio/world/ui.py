@@ -1,4 +1,5 @@
 import math
+import os
 import random
 import pygame
 from config import (
@@ -14,6 +15,13 @@ from world.interactables import (
 )
 from world.sprites import SpriteManager
 from world.i18n import t
+
+_HUD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "hud")
+# Normalized inner window for both barra_filtro_moldura.png & barra_stamina_moldura.png
+# (offset_x, offset_y, width, height) relative to the trimmed frame dimensions (1860x361)
+HUD_BAR_INNER_NORM = (0.0527, 0.2438, 0.9005, 0.5152)
+HUD_BAR_BASE_W = 240
+HUD_BAR_BASE_H = 47
 
 
 class UIManager:
@@ -46,7 +54,103 @@ class UIManager:
         self.visor_surf = None
         self.black_fade_surf = None
         self._cctv_static_frames = []
+
+        # Layered pixel-art HUD bar sprites (loaded/scaled once per resolution)
+        self._hud_bar_size = (HUD_BAR_BASE_W, HUD_BAR_BASE_H)
+        self._hud_bar_inner = (0, 0, 1, 1)
+        self._stamina_frame_surf = None
+        self._stamina_fill_surf = None
+        self._filter_frame_surf = None
+        self._filter_fill_surf = None
+        self._bar_alert_surf = None
+        self._slot_size = SLOT_WIDTH
+        self._slot_active_surf = None
+        self._slot_inactive_surf = None
+        self._radar_frame_size = 168
+        self._radar_frame_surf = None
+
         self.update_resolution(SCREEN_WIDTH, SCREEN_HEIGHT)
+
+    def _load_hud_bar_sprites(self, scale=1.0):
+        """Load and resize the layered pixel-art HUD bar sprites once (never inside game loop)."""
+        bw = max(120, round(HUD_BAR_BASE_W * scale))
+        bh = max(24, round(HUD_BAR_BASE_H * scale))
+        ox = int(bw * HUD_BAR_INNER_NORM[0]) - 1
+        oy = int(bh * HUD_BAR_INNER_NORM[1]) - 1
+        iw = int(bw * HUD_BAR_INNER_NORM[2]) + 2
+        ih = int(bh * HUD_BAR_INNER_NORM[3]) + 2
+        self._hud_bar_size = (bw, bh)
+        self._hud_bar_inner = (ox, oy, iw, ih)
+        self._bar_alert_surf = pygame.Surface((iw, ih), pygame.SRCALPHA)
+
+        has_display = pygame.display.get_surface() is not None
+
+        def _load(fname, target_size):
+            path = os.path.join(_HUD_DIR, fname)
+            if not os.path.exists(path):
+                return None
+            img = pygame.image.load(path)
+            if has_display:
+                img = img.convert_alpha()
+            return pygame.transform.smoothscale(img, target_size)
+
+        self._stamina_frame_surf = _load("barra_stamina_moldura.png", (bw, bh))
+        self._stamina_fill_surf = _load("barra_stamina_fill.png", (iw, ih))
+        self._filter_frame_surf = _load("barra_filtro_moldura.png", (bw, bh))
+        self._filter_fill_surf = _load("barra_filtro_fill.png", (iw, ih))
+        for _s, _a in (
+            (self._stamina_frame_surf, 195),
+            (self._stamina_fill_surf, 190),
+            (self._filter_frame_surf, 195),
+            (self._filter_fill_surf, 190),
+        ):
+            if _s is not None:
+                _s.set_alpha(_a)
+
+        slot_sz = max(54, round(62 * scale))
+        self._slot_size = slot_sz
+        self._slot_active_surf = _load("slot_ativo.png", (slot_sz, slot_sz))
+        self._slot_inactive_surf = _load("slot_inativo.png", (slot_sz, slot_sz))
+        if self._slot_active_surf is not None:
+            self._slot_active_surf.set_alpha(215)
+        if self._slot_inactive_surf is not None:
+            self._slot_inactive_surf.set_alpha(175)
+
+        radar_sz = max(144, round(168 * scale))
+        self._radar_frame_size = radar_sz
+        self._radar_frame_surf = _load("radar_moldura.png", (radar_sz, radar_sz))
+        if self._radar_frame_surf is not None:
+            self._radar_frame_surf.set_alpha(185)
+
+    def _load_mask_visor_sprite(self, width, height):
+        """Load mascara_gas.png scaled to screen size with low opacity for visibility."""
+        path = os.path.join(_HUD_DIR, "mascara_gas.png")
+        if os.path.exists(path):
+            try:
+                img = pygame.image.load(path)
+                if pygame.display.get_surface() is not None:
+                    img = img.convert_alpha()
+                scaled = pygame.transform.smoothscale(img, (width, height))
+                scaled.set_alpha(105)
+                return scaled
+            except Exception:
+                pass
+        return self._generate_tactical_mask_visor(width, height)
+
+    def _draw_layered_bar(self, surface, x, y, pct, frame_surf, fill_surf, alert_rgba=None):
+        """Draw a 2-layer clipped pixel-art HUD bar with optional <25% blinking alert."""
+        pct = max(0.0, min(1.0, pct))
+        ox, oy, iw, ih = self._hud_bar_inner
+        visible_w = int(iw * pct)
+
+        if visible_w > 0 and fill_surf is not None:
+            surface.blit(fill_surf, (x + ox, y + oy), area=pygame.Rect(0, 0, visible_w, ih))
+            if alert_rgba is not None and pct < 0.25 and (pygame.time.get_ticks() // 250) % 2 == 0:
+                self._bar_alert_surf.fill(alert_rgba)
+                surface.blit(self._bar_alert_surf, (x + ox, y + oy), area=pygame.Rect(0, 0, visible_w, ih))
+
+        if frame_surf is not None:
+            surface.blit(frame_surf, (x, y))
 
     def update_resolution(self, width, height):
         """Recreate fullscreen surfaces and scale crisp native UI fonts for the resolution."""
@@ -54,7 +158,7 @@ class UIManager:
         self.screen_h = height
         s = max(1.10, min(1.75, height / 540.0))
         self.font_popup = pygame.font.SysFont("Arial", round(18 * s), bold=True)
-        self.font_slot = pygame.font.SysFont("Arial", round(12 * s), bold=True)
+        self.font_slot = pygame.font.SysFont("Arial", round(14 * s), bold=True)
         self.font_menu = pygame.font.SysFont("Arial", round(13 * s), bold=True)
         self.font_f3 = pygame.font.SysFont("Consolas", round(11 * s), bold=True)
         self.font_f3_title = pygame.font.SysFont("Consolas", round(12 * s), bold=True)
@@ -67,7 +171,8 @@ class UIManager:
             self.gas_surf = self.gas_surf.convert()
         self.gas_surf.fill((40, 125, 45))
 
-        self.visor_surf = self._generate_tactical_mask_visor(width, height)
+        self.visor_surf = self._load_mask_visor_sprite(width, height)
+        self._load_hud_bar_sprites(scale=max(1.0, min(1.35, height / 720.0)))
 
         self.black_fade_surf = pygame.Surface((width, height))
         if pygame.display.get_surface() is not None:
@@ -92,32 +197,32 @@ class UIManager:
 
     def _generate_tactical_mask_visor(self, width, height):
         surf = pygame.Surface((width, height), pygame.SRCALPHA)
-        surf.fill((12, 16, 15, 225))
+        surf.fill((12, 16, 15, 115))
 
         visor_rect = pygame.Rect(58, 38, width - 116, height - 96)
         pygame.draw.rect(surf, (0, 0, 0, 0), visor_rect, border_radius=95)
 
         glass = pygame.Surface((visor_rect.width, visor_rect.height), pygame.SRCALPHA)
-        pygame.draw.rect(glass, (30, 65, 50, 22), (0, 0, visor_rect.width, visor_rect.height), border_radius=95)
-        pygame.draw.polygon(glass, (180, 230, 210, 14), [(70, 0), (145, 0), (45, visor_rect.height), (0, visor_rect.height)])
+        pygame.draw.rect(glass, (30, 65, 50, 14), (0, 0, visor_rect.width, visor_rect.height), border_radius=95)
+        pygame.draw.polygon(glass, (180, 230, 210, 10), [(70, 0), (145, 0), (45, visor_rect.height), (0, visor_rect.height)])
         surf.blit(glass, visor_rect.topleft)
 
-        pygame.draw.rect(surf, (28, 36, 34, 240), visor_rect, width=10, border_radius=95)
-        pygame.draw.rect(surf, (65, 85, 78, 180), visor_rect.inflate(-14, -14), width=2, border_radius=88)
+        pygame.draw.rect(surf, (28, 36, 34, 125), visor_rect, width=10, border_radius=95)
+        pygame.draw.rect(surf, (65, 85, 78, 95), visor_rect.inflate(-14, -14), width=2, border_radius=88)
 
         cx = width // 2
         by = height
-        pygame.draw.polygon(surf, (16, 20, 19, 240), [
+        pygame.draw.polygon(surf, (16, 20, 19, 105), [
             (cx - 85, by), (cx - 32, by - 68), (cx, by - 78), (cx + 32, by - 68), (cx + 85, by)
         ])
-        pygame.draw.lines(surf, (60, 76, 72, 200), False, [
+        pygame.draw.lines(surf, (60, 76, 72, 95), False, [
             (cx - 82, by), (cx - 32, by - 68), (cx, by - 78), (cx + 32, by - 68), (cx + 82, by)
         ], width=3)
 
-        pygame.draw.circle(surf, (20, 26, 24, 245), (36, by - 26), 54)
-        pygame.draw.circle(surf, (58, 72, 68, 210), (36, by - 26), 54, width=3)
-        pygame.draw.circle(surf, (20, 26, 24, 245), (width - 36, by - 26), 54)
-        pygame.draw.circle(surf, (58, 72, 68, 210), (width - 36, by - 26), 54, width=3)
+        pygame.draw.circle(surf, (20, 26, 24, 115), (36, by - 26), 54)
+        pygame.draw.circle(surf, (58, 72, 68, 100), (36, by - 26), 54, width=3)
+        pygame.draw.circle(surf, (20, 26, 24, 115), (width - 36, by - 26), 54)
+        pygame.draw.circle(surf, (58, 72, 68, 100), (width - 36, by - 26), 54, width=3)
 
         if pygame.display.get_surface() is not None:
             surf = surf.convert_alpha()
@@ -160,7 +265,7 @@ class UIManager:
             self._text_cache[key] = surf
         return surf
 
-    def _draw_translucent_box(self, surface, x, y, w, h, border_color=(70, 130, 190), alpha=185):
+    def _draw_translucent_box(self, surface, x, y, w, h, border_color=(70, 130, 190), alpha=140):
         key = (w, h, alpha)
         box = self._alpha_panel_cache.get(key)
         if box is None:
@@ -177,32 +282,49 @@ class UIManager:
 
     def draw_inventory(self, surface, player):
         sw, sh = self._ensure_resolution(surface)
-        total_w = (MAX_INVENTORY_SLOTS * SLOT_WIDTH) + ((MAX_INVENTORY_SLOTS - 1) * SLOT_SPACING)
+        slot_sz = self._slot_size if (self._slot_active_surf is not None and self._slot_inactive_surf is not None) else SLOT_WIDTH
+        spacing = max(SLOT_SPACING, 10)
+        total_w = (MAX_INVENTORY_SLOTS * slot_sz) + ((MAX_INVENTORY_SLOTS - 1) * spacing)
         start_x = (sw - total_w) // 2
-        pos_y = sh - SLOT_HEIGHT - 15
+        pos_y = sh - slot_sz - 16
+        use_sprites = self._slot_active_surf is not None and self._slot_inactive_surf is not None
+        icon_sz = max(28, int(slot_sz * 0.56))
 
         for i in range(MAX_INVENTORY_SLOTS):
-            slot_x = start_x + i * (SLOT_WIDTH + SLOT_SPACING)
-            slot_rect = pygame.Rect(slot_x, pos_y, SLOT_WIDTH, SLOT_HEIGHT)
-            pygame.draw.rect(surface, COLOR_SLOT_BG, slot_rect, border_radius=5)
+            slot_x = start_x + i * (slot_sz + spacing)
+            is_active = (i == player.active_slot)
 
-            if i == player.active_slot:
-                pygame.draw.rect(surface, COLOR_SLOT_ACTIVE, slot_rect, width=3, border_radius=5)
+            if use_sprites:
+                frame = self._slot_active_surf if is_active else self._slot_inactive_surf
+                surface.blit(frame, (slot_x, pos_y))
             else:
-                pygame.draw.rect(surface, COLOR_SLOT_BORDER, slot_rect, width=1, border_radius=5)
-
-            num_txt = self._txt(self.font_slot, str(i + 1), (160, 165, 180))
-            surface.blit(num_txt, (slot_x + 4, pos_y + 3))
+                slot_rect = pygame.Rect(slot_x, pos_y, slot_sz, slot_sz)
+                pygame.draw.rect(surface, COLOR_SLOT_BG, slot_rect, border_radius=5)
+                if is_active:
+                    pygame.draw.rect(surface, COLOR_SLOT_ACTIVE, slot_rect, width=3, border_radius=5)
+                else:
+                    pygame.draw.rect(surface, COLOR_SLOT_BORDER, slot_rect, width=1, border_radius=5)
 
             if i < len(player.inventory):
                 item = player.inventory[i]
-                icon_rect = pygame.Rect(slot_x + 10, pos_y + 10, 24, 24)
-                slot_surf = SpriteManager.get_item_sprite(item.name, 28)
+                slot_surf = SpriteManager.get_item_sprite(item.name, icon_sz)
                 if slot_surf is not None:
-                    surface.blit(slot_surf, (slot_x + 8, pos_y + 8))
+                    ix = slot_x + (slot_sz - slot_surf.get_width()) // 2
+                    iy = pos_y + (slot_sz - slot_surf.get_height()) // 2
+                    surface.blit(slot_surf, (ix, iy))
                 else:
+                    ir_sz = max(24, int(slot_sz * 0.45))
+                    icon_rect = pygame.Rect(
+                        slot_x + (slot_sz - ir_sz) // 2,
+                        pos_y + (slot_sz - ir_sz) // 2,
+                        ir_sz, ir_sz,
+                    )
                     pygame.draw.rect(surface, item.color, icon_rect, border_radius=3)
                     pygame.draw.rect(surface, (255, 255, 255), icon_rect, width=1, border_radius=3)
+
+            num_color = (255, 210, 95) if is_active else (175, 180, 195)
+            num_txt = self._txt(self.font_slot, str(i + 1), num_color)
+            surface.blit(num_txt, (slot_x + 8, pos_y + 6))
 
     def draw_vent_menu(self, surface, origin_vent, vents):
         sw, sh = self._ensure_resolution(surface)
@@ -281,9 +403,19 @@ class UIManager:
         hint_txt = self._txt(self.font_menu, t("ui.cftv_dica"), (200, 200, 210))
         surface.blit(hint_txt, (40, sh - 35))
 
-    def draw_mask_overlay(self, surface):
+    def draw_mask_overlay(self, surface, player=None):
         self._ensure_resolution(surface)
-        surface.blit(self.visor_surf, (0, 0))
+        bob_x = 0.0
+        bob_y = 0.0
+        if player is not None and getattr(player, "_is_moving", False):
+            t_sec = pygame.time.get_ticks() * 0.001
+            if getattr(player, "sprinting", False):
+                bob_x = math.sin(t_sec * 10.5) * 9.0
+                bob_y = abs(math.sin(t_sec * 10.5)) * 10.0 - 5.0
+            else:
+                bob_x = math.sin(t_sec * 6.0) * 2.5
+                bob_y = abs(math.sin(t_sec * 6.0)) * 3.0 - 1.5
+        surface.blit(self.visor_surf, (round(bob_x), round(bob_y)))
 
     def draw_gas_fog(self, surface, wave_phase):
         self._ensure_resolution(surface)
@@ -292,50 +424,60 @@ class UIManager:
         surface.blit(self.gas_surf, (0, 0))
 
     def draw_status_bars(self, surface, player, gas_active, y_base=68):
-        """Draw stamina/gas bars and return the bottom Y coordinate to anchor F3 without overlap."""
-        # 1. Stamina label + bar (dynamically spaced for any scaled font height)
+        """Draw layered pixel-art stamina/gas bars and return the bottom Y coordinate."""
+        bw, bh = self._hud_bar_size
+
+        # 1. Stamina label + bar
         stamina_txt = self._txt(self.font_slot, t("ui.exausto") if player.exhausted else t("ui.folego"), (230, 230, 240))
         lbl_y = y_base + 4
-        bar_y = lbl_y + stamina_txt.get_height() + 4
+        bar_y = lbl_y + stamina_txt.get_height() + 2
         surface.blit(stamina_txt, (20, lbl_y))
 
-        stamina_w = 180
-        stamina_pct = player.stamina / player.max_stamina
-        bg_rect = pygame.Rect(20, bar_y, stamina_w, 12)
-        fg_rect = pygame.Rect(20, bar_y, int(stamina_w * stamina_pct), 12)
-
-        stamina_color = (220, 70, 70) if player.exhausted else (210, 190, 60) if player.sprinting else (80, 160, 230)
-        pygame.draw.rect(surface, (30, 30, 35), bg_rect, border_radius=3)
-        pygame.draw.rect(surface, stamina_color, fg_rect, border_radius=3)
-        pygame.draw.rect(surface, (200, 205, 215), bg_rect, width=1, border_radius=3)
-
-        y_end = bar_y + 16
+        stamina_pct = player.stamina / max(0.001, player.max_stamina)
+        if self._stamina_frame_surf is not None and self._stamina_fill_surf is not None:
+            stamina_alert = (220, 60, 50, 110) if player.exhausted else (240, 160, 40, 95)
+            self._draw_layered_bar(surface, 18, bar_y, stamina_pct, self._stamina_frame_surf, self._stamina_fill_surf, alert_rgba=stamina_alert)
+            y_end = bar_y + bh + 4
+        else:
+            stamina_w = 180
+            bg_rect = pygame.Rect(20, bar_y, stamina_w, 12)
+            fg_rect = pygame.Rect(20, bar_y, int(stamina_w * stamina_pct), 12)
+            stamina_color = (220, 70, 70) if player.exhausted else (210, 190, 60) if player.sprinting else (80, 160, 230)
+            pygame.draw.rect(surface, (30, 30, 35), bg_rect, border_radius=3)
+            pygame.draw.rect(surface, stamina_color, fg_rect, border_radius=3)
+            pygame.draw.rect(surface, (200, 205, 215), bg_rect, width=1, border_radius=3)
+            y_end = bar_y + 16
 
         # 2. Suffocation / Gas mask filter bar
         gas_y = y_end + 4
         if gas_active and not player.wearing_mask:
-            bar_w = 180
-            air_pct = player.suffocation_timer / SUFFOCATION_TIME_NO_MASK
-            air_bg = pygame.Rect(20, gas_y, bar_w, 16)
-            air_fg = pygame.Rect(20, gas_y, int(bar_w * air_pct), 16)
+            air_pct = max(0.0, min(1.0, player.suffocation_timer / SUFFOCATION_TIME_NO_MASK))
+            air_bg = pygame.Rect(20, gas_y, bw, 18)
+            air_fg = pygame.Rect(20, gas_y, int(bw * air_pct), 18)
             pygame.draw.rect(surface, (30, 30, 30), air_bg, border_radius=4)
             pygame.draw.rect(surface, (220, 50, 50), air_fg, border_radius=4)
             pygame.draw.rect(surface, (255, 255, 255), air_bg, width=2, border_radius=4)
             air_txt = self._txt(self.font_slot, t("ui.asfixia"), (240, 240, 240))
-            surface.blit(air_txt, (25, gas_y + 18))
-            y_end = gas_y + 20 + air_txt.get_height()
+            surface.blit(air_txt, (24, gas_y + 20))
+            y_end = gas_y + 22 + air_txt.get_height()
 
         elif player.wearing_mask:
-            bar_w = 180
-            filter_pct = player.filter_remaining / MASK_FILTER_DURATION
-            f_bg = pygame.Rect(20, gas_y, bar_w, 16)
-            f_fg = pygame.Rect(20, gas_y, int(bar_w * filter_pct), 16)
-            pygame.draw.rect(surface, (30, 30, 30), f_bg, border_radius=4)
-            pygame.draw.rect(surface, (60, 180, 100), f_fg, border_radius=4)
-            pygame.draw.rect(surface, (255, 255, 255), f_bg, width=2, border_radius=4)
-            filter_txt = self._txt(self.font_slot, t("ui.filtro_mascara", pct=int(filter_pct * 100)), (240, 240, 240))
-            surface.blit(filter_txt, (25, gas_y + 18))
-            y_end = gas_y + 20 + filter_txt.get_height()
+            filter_pct = max(0.0, min(1.0, player.filter_remaining / max(0.001, MASK_FILTER_DURATION)))
+            if self._filter_frame_surf is not None and self._filter_fill_surf is not None:
+                self._draw_layered_bar(surface, 18, gas_y, filter_pct, self._filter_frame_surf, self._filter_fill_surf, alert_rgba=(220, 45, 45, 115))
+                filter_txt = self._txt(self.font_slot, t("ui.filtro_mascara", pct=int(filter_pct * 100)), (240, 240, 240))
+                surface.blit(filter_txt, (22, gas_y + bh + 2))
+                y_end = gas_y + bh + 4 + filter_txt.get_height()
+            else:
+                bar_w = 180
+                f_bg = pygame.Rect(20, gas_y, bar_w, 16)
+                f_fg = pygame.Rect(20, gas_y, int(bar_w * filter_pct), 16)
+                pygame.draw.rect(surface, (30, 30, 30), f_bg, border_radius=4)
+                pygame.draw.rect(surface, (60, 180, 100), f_fg, border_radius=4)
+                pygame.draw.rect(surface, (255, 255, 255), f_bg, width=2, border_radius=4)
+                filter_txt = self._txt(self.font_slot, t("ui.filtro_mascara", pct=int(filter_pct * 100)), (240, 240, 240))
+                surface.blit(filter_txt, (25, gas_y + 18))
+                y_end = gas_y + 20 + filter_txt.get_height()
 
         # 3. Panic lockout warning
         if player.locker_lockout_timer > 0:
@@ -939,14 +1081,24 @@ class UIManager:
 
     def draw_tactical_radar(self, surface, game_map, player, entity):
         sw, sh = self._ensure_resolution(surface)
-        size = 128
-        radar_r = size // 2
-        cx = sw - radar_r - 16
-        cy = sh - radar_r - 16
+        has_frame = self._radar_frame_surf is not None
+        if has_frame:
+            frame_sz = self._radar_frame_size
+            radar_r = int(frame_sz * 0.345)
+            cx = sw - frame_sz // 2 - 14
+            cy = sh - frame_sz // 2 - 14
+            surface.blit(self._radar_frame_surf, (cx - frame_sz // 2, cy - frame_sz // 2))
+        else:
+            size = 128
+            frame_sz = size
+            radar_r = size // 2
+            cx = sw - radar_r - 16
+            cy = sh - radar_r - 16
+            pygame.draw.circle(surface, (10, 22, 20), (cx, cy), radar_r)
+
         range_tiles = 6.5
         px_per_tile = (radar_r - 8) / range_tiles
 
-        pygame.draw.circle(surface, (10, 22, 20), (cx, cy), radar_r)
         pygame.draw.circle(surface, (25, 75, 65), (cx, cy), int(radar_r * 0.66), width=1)
         pygame.draw.circle(surface, (25, 75, 65), (cx, cy), int(radar_r * 0.33), width=1)
 
@@ -986,9 +1138,10 @@ class UIManager:
                 pygame.draw.circle(surface, (255, 210, 210), (bx, by), pulse_r, width=1)
 
         pygame.draw.circle(surface, (90, 245, 155), (cx, cy), 3)
-        pygame.draw.circle(surface, (65, 200, 160), (cx, cy), radar_r, width=2)
+        if not has_frame:
+            pygame.draw.circle(surface, (65, 200, 160), (cx, cy), radar_r, width=2)
         lbl_rad = self._txt(self.font_f3, t("ui.radar"), (110, 235, 190))
-        surface.blit(lbl_rad, (cx - lbl_rad.get_width() // 2, cy - radar_r - 13))
+        surface.blit(lbl_rad, (cx - lbl_rad.get_width() // 2, cy - frame_sz // 2 - 13))
 
     # =========================================================================
     # FLOATING LABELS (CAMERAS, VENTS, VALVES) & FIXED INTERACTION PROMPTS

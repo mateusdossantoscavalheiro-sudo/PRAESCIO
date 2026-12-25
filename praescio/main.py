@@ -332,19 +332,12 @@ while running:
                 loading_screen.handle_event(event, ev_pos)
 
         if loading_screen.phase == "FADE_OUT" and game_map is not None and player is not None:
-            camera_offset = (-round(camera_x), -round(camera_y))
-            player_room = game_map.get_current_room(player.rect.center)
-            screen.fill(COLOR_BACKGROUND)
-            game_map.draw(screen, camera_offset, player_room)
-            entity.draw(screen, camera_offset, player_room, game_map)
-            player.draw(screen, camera_offset)
-            lighting.apply_room_masking(screen, game_map.rooms, player_room, camera_offset)
-            ui.draw_end_screens(
-                screen, player, shift_clock, night_manager,
-                entity=entity, global_agent=global_agent,
-            )
+            screen.fill((0, 0, 0))
         elif loading_screen.phase == "FADE_OUT":
             menu.draw(screen, mouse_pos, MENU_CALLBACKS, global_agent=global_agent, pause_mode=False)
+
+        if loading_screen.phase == "FADE_IN":
+            screen.fill((0, 0, 0))
 
         loading_screen.draw(screen, mouse_pos)
         display_mgr.present_frame()
@@ -1085,10 +1078,13 @@ while running:
         and not player.dead_from_gas
         and not entity.captured_player
     )
+    if not player.dead_from_gas and not entity.captured_player:
+        last_alive_mouse_pos = mouse_pos
+    world_mouse_pos = last_alive_mouse_pos if "last_alive_mouse_pos" in locals() else mouse_pos
     renderer.render_playing_world(
         screen, logical_w, logical_h, game_map, night_manager, entity, player,
         lighting, sound_system, ui, camera_offset, visible_room, player_screen_pos,
-        mouse_pos, flashlight_active, power_on, cameras_active, debug_panel_mode,
+        world_mouse_pos, flashlight_active, power_on, cameras_active, debug_panel_mode,
         show_prompts, ctrls, vent_transport_cooldown,
     )
 
@@ -1096,7 +1092,7 @@ while running:
         ui.draw_gas_fog(screen, gas_wave_phase)
 
     if player.wearing_mask and not cameras_active:
-        ui.draw_mask_overlay(screen)
+        ui.draw_mask_overlay(screen, player)
 
     if not cameras_active:
         ui.draw_inventory(screen, player)
@@ -1106,7 +1102,11 @@ while running:
             if selected_vent is None and any(it.name == "RADAR" for it in player.inventory):
                 ui.draw_tactical_radar(screen, game_map, player, entity)
 
-    shift_clock.draw(screen, clock_font)
+    is_monster_chasing = bool(
+        getattr(entity, "_in_visual_chase", False)
+        or getattr(entity, "spotted_roar_timer", 0.0) > 0.0
+    )
+    shift_clock.draw(screen, clock_font, chasing=is_monster_chasing)
 
     status_end_y = 130
     if not cameras_active and not player.dead_from_gas:
@@ -1154,12 +1154,23 @@ while running:
     if popup_time_left > 0:
         ui.draw_popup(screen, popup_message)
 
+    if (entity.captured_player or player.dead_from_gas) and not (
+        loading_screen.active and loading_screen.phase == "FADE_OUT"
+    ):
+        fade_frac = 1.0 if loading_screen.active else min(1.0, max(0.0, restart_wait_timer / 1.8))
+        fade_surf = pygame.Surface((logical_w, logical_h), pygame.SRCALPHA)
+        fade_surf.fill((0, 0, 0, int(fade_frac * 255)))
+        screen.blit(fade_surf, (0, 0))
+
     ui.draw_end_screens(
         screen, player, shift_clock, night_manager,
         entity=entity, global_agent=global_agent,
     )
 
     if loading_screen.active:
+        if loading_screen.phase == "FADE_IN":
+            screen.fill((0, 0, 0))
+
         loading_screen.draw(screen, mouse_pos)
 
     def _toggle_ai():

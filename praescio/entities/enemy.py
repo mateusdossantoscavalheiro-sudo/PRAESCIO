@@ -3,6 +3,7 @@ import math
 import random
 import pygame
 from world.i18n import t
+from world.sprites import SpriteManager
 from config import (
     TILE_SIZE, COLOR_ENTITY, COLOR_DOOR_OPEN,
     ENTITY_PATROL_SPEED, ENTITY_ALERT_SPEED,
@@ -43,6 +44,8 @@ class Entity:
         self.open_door_timer = 0.0
         self.shift_lifetime = 0.0
         self._prev_pos = (self.pos_x, self.pos_y)
+        self._is_moving = False
+        self.idle_pause_timer = 0.0
         self._stuck_timer = 0.0
         self._run_step_timer = 0.0
 
@@ -169,7 +172,7 @@ class Entity:
         if dist < 8.0:
             return True
 
-        steps = max(2, int(dist // 14.0))
+        steps = max(2, int(dist // 8.0))
         grid = game_map.grid
         w_t, h_t = game_map.width_tiles, game_map.height_tiles
 
@@ -248,23 +251,36 @@ class Entity:
         if self._time_without_seeing_player >= 4.0:
             self._in_visual_chase = False
 
-        # B) Indirect sight of the FLASHLIGHT CONE projected on the floor
+        # B) Indirect sight of the FLASHLIGHT CONE projected on the floor (wall-occluded raycast)
         if flashlight_active and not player.hidden:
-            jx, jy = player.rect.center
+            ox, oy = player.rect.center
+            tip = getattr(player, "flashlight_tip_world", None)
+            if tip is not None and self._has_line_of_sight((ox, oy), tip, game_map, closed_doors):
+                jx, jy = tip
+            else:
+                jx, jy = ox, oy
+
             half_cone = math.radians(FLASHLIGHT_CONE_ANGLE * 0.42)
+            max_beam = min(265.0, FLASHLIGHT_RANGE)
+            step_d = 12.0
+            grid = game_map.grid
+            w_t, h_t = game_map.width_tiles, game_map.height_tiles
+
             for offset_ang in (0.0, -half_cone, half_cone):
                 ang = world_flashlight_angle + offset_ang
                 cos_a, sin_a = math.cos(ang), math.sin(ang)
-                for sample_dist in (75.0, 145.0, 215.0, min(265.0, FLASHLIGHT_RANGE)):
-                    lx = jx + cos_a * sample_dist
-                    ly = jy + sin_a * sample_dist
+                dist_acc = 0.0
+                while dist_acc < max_beam:
+                    dist_acc = min(max_beam, dist_acc + step_d)
+                    lx = jx + cos_a * dist_acc
+                    ly = jy + sin_a * dist_acc
                     ltx, lty = int(lx // TILE_SIZE), int(ly // TILE_SIZE)
-                    if not (0 <= ltx < game_map.width_tiles and 0 <= lty < game_map.height_tiles):
+                    if not (0 <= ltx < w_t and 0 <= lty < h_t):
                         break
-                    if game_map.grid[lty][ltx] == 1 or (ltx, lty) in closed_doors:
+                    if grid[lty][ltx] == 1 or (ltx, lty) in closed_doors:
                         break
 
-                    if self._within_fov(lx, ly, ENTITY_VISION_RANGE_LIT + 40.0):
+                    if dist_acc >= 36.0 and self._within_fov(lx, ly, ENTITY_VISION_RANGE_LIT + 40.0):
                         if self._has_line_of_sight(self.rect.center, (lx, ly), game_map, closed_doors):
                             light_room = game_map.get_current_room((lx, ly))
                             sector_name = light_room.module_id if light_room else "HALLWAY"
@@ -1018,9 +1034,10 @@ class Entity:
                             self.rect.top = obs.bottom
                         self.pos_y = float(self.rect.y)
 
-        # Anti-corner stuck recovery
+        # Anti-corner stuck recovery & real movement flag for animation
         frame_move = math.hypot(self.pos_x - self._prev_pos[0], self.pos_y - self._prev_pos[1])
         self._prev_pos = (self.pos_x, self.pos_y)
+        self._is_moving = frame_move > 0.25 and not self.captured_player and not self.checking_locker and self.forcing_door is None
         if self.path_tiles and frame_move < 0.25:
             self._stuck_timer += dt
             if self._stuck_timer >= 0.75:
@@ -1050,6 +1067,73 @@ class Entity:
         if self.spotted_roar_timer > 0.0:
             pulse_r = r.inflate(4, 4)
             pygame.draw.rect(surface, (255, 120, 40), pulse_r, width=2, border_radius=6)
+
+        is_roaring = self.spotted_roar_timer > 0.0
+        is_running = getattr(self, "alert_timer", 0.0) > 0.0 or getattr(self, "_in_visual_chase", False)
+        is_moving = (
+            bool(getattr(self, "_is_moving", True))
+            and not self.captured_player
+            and not self.checking_locker
+            and self.forcing_door is None
+            and getattr(self, "idle_pause_timer", 0.0) <= 0.0
+        )
+
+        if is_roaring:
+            anim_state = "roar"
+            frame_ms = 140
+            frame_idx = (pygame.time.get_ticks() // frame_ms) % 4
+        elif not is_moving:
+            anim_state = "idle"
+            frame_idx = 0
+        elif is_running:
+            anim_state = "run"
+            frame_ms = 110
+            frame_idx = (pygame.time.get_ticks() // frame_ms) % 4
+        else:
+            anim_state = "walk"
+            frame_ms = 175
+            frame_idx = (pygame.time.get_ticks() // frame_ms) % 4
+
+        if abs(self.dir_x) >= abs(self.dir_y):
+            direction = "side"
+            flip_x = self.dir_x < 0
+        elif self.dir_y < 0:
+            direction = "back"
+            flip_x = False
+        else:
+            direction = "front"
+            flip_x = False
+
+        if not hasattr(self, "_scaled_anim_cache"):
+            self._scaled_anim_cache = {}
+        cache_key = (anim_state, direction, flip_x, frame_idx)
+        scaled_surf = self._scaled_anim_cache.get(cache_key)
+        if scaled_surf is None:
+            sprite_name = f"idle_{direction}.png" if anim_state == "idle" else f"{anim_state}_{direction}_{frame_idx}.png"
+            raw_surf = SpriteManager.get_character_sprite("monstro", sprite_name)
+            if raw_surf is None and anim_state != "walk":
+                raw_surf = SpriteManager.get_character_sprite("monstro", f"walk_{direction}_{frame_idx}.png")
+            if raw_surf is not None:
+                target_h = int(TILE_SIZE * 2.2)
+                aspect = raw_surf.get_width() / max(1, raw_surf.get_height())
+                target_w = max(1, int(target_h * aspect))
+                scaled_surf = pygame.transform.smoothscale(raw_surf, (target_w, target_h))
+                if flip_x:
+                    scaled_surf = pygame.transform.flip(scaled_surf, True, False)
+                self._scaled_anim_cache[cache_key] = scaled_surf
+
+        if scaled_surf is not None:
+            draw_rect = scaled_surf.get_rect(midbottom=(r.centerx, r.bottom + 4))
+            surface.blit(scaled_surf, draw_rect)
+            return
+
+        walk_surf = SpriteManager.get_character_sprite("monstro", f"walk_{frame_idx}.png")
+        if walk_surf is not None:
+            angle = -math.degrees(math.atan2(self.dir_y, self.dir_x)) - 90.0
+            rot_surf = pygame.transform.rotate(walk_surf, angle)
+            surface.blit(rot_surf, rot_surf.get_rect(center=r.center))
+            return
+
         pygame.draw.rect(surface, self.color, r, border_radius=4)
         border = (255, 140, 50) if self.spotted_roar_timer > 0 else (
             (255, 235, 110) if self.ambush_timer > 0 else (255, 215, 220)

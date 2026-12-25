@@ -10,6 +10,7 @@ class SpriteManager:
 
     ITEMS_DIR = get_resource_path("assets", "sprites", "itens")
     STRUCTURES_DIR = get_resource_path("assets", "sprites", "estruturas")
+    CHARACTERS_DIR = get_resource_path("assets", "sprites", "personagens")
     KENNEY_DIR = get_resource_path("assets", "Keyboard & Mouse", "Default")
 
     ITEM_FILE_MAP = {
@@ -27,6 +28,7 @@ class SpriteManager:
     _world_cache = {}
     _slot_cache = {}
     _structures_cache = {}
+    _characters_cache = {}
     _kenney_cache = {}
 
     @classmethod
@@ -34,7 +36,27 @@ class SpriteManager:
         cls._world_cache.clear()
         cls._slot_cache.clear()
         cls._structures_cache.clear()
+        cls._characters_cache.clear()
         cls._kenney_cache.clear()
+
+    @classmethod
+    def get_character_sprite(cls, character_name, filename):
+        key = (character_name, filename)
+        if key in cls._characters_cache:
+            return cls._characters_cache[key]
+        path = os.path.join(cls.CHARACTERS_DIR, character_name, filename)
+        if not os.path.exists(path):
+            cls._characters_cache[key] = None
+            return None
+        try:
+            surf = pygame.image.load(path)
+            if pygame.display.get_surface() is not None:
+                surf = surf.convert_alpha()
+            cls._characters_cache[key] = surf
+            return surf
+        except Exception:
+            cls._characters_cache[key] = None
+            return None
 
     @classmethod
     def _load_kenney(cls, base_name, size_px):

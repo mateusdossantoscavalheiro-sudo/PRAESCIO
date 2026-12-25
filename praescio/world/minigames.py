@@ -310,6 +310,9 @@ class LockerStealthMinigame:
         self.monster_ny = self.current_pos[2]
         self.peek_timer = 0.0
         self.grunt_event = True
+        self._swap_fade = 0.0
+        self._swap_dir = 0
+        self._pending_pos = None
 
     def cancel(self):
         self.active = False
@@ -319,7 +322,8 @@ class LockerStealthMinigame:
     def _roll_next_peek(self):
         candidates = [p for p in self.PEEK_POSITIONS if p[0] != self.current_pos[0]]
         self.origin_pos = self.current_pos
-        self.current_pos = random.choice(candidates)
+        self._pending_pos = random.choice(candidates)
+        self._swap_dir = 1
         self.current_peek += 1
         self.peek_timer = 0.0
         self.grunt_event = True
@@ -357,6 +361,22 @@ class LockerStealthMinigame:
                 self.fade_alpha = 0.0
                 self.phase = "ACTIVE"
                 self.phase_timer = 0.0
+        elif self._swap_dir == 1:
+            self._swap_fade = min(1.0, self._swap_fade + dt / 0.22)
+            self.fade_alpha = self._swap_fade * 255.0
+            if self._swap_fade >= 1.0 and self._pending_pos is not None:
+                self.current_pos = self._pending_pos
+                self.origin_pos = self.current_pos
+                self.monster_nx = self.current_pos[1]
+                self.monster_ny = self.current_pos[2]
+                self.peek_timer = self.eye_transition_dur
+                self._pending_pos = None
+                self._swap_dir = -1
+        elif self._swap_dir == -1:
+            self._swap_fade = max(0.0, self._swap_fade - dt / 0.22)
+            self.fade_alpha = self._swap_fade * 255.0
+            if self._swap_fade <= 0.0:
+                self._swap_dir = 0
 
         elif self.phase == "ACTIVE":
             self.peek_timer += dt
@@ -450,20 +470,36 @@ class LockerStealthMinigame:
             mx = cx + int(self.monster_nx * (sw * 0.22)) + par_x + exit_offset_x
             my = cy + int(self.monster_ny * (sh * 0.22)) + par_y
 
-            head_size = int(170 * final_scale)
-            monster_rect = pygame.Rect(mx - head_size // 2, my - head_size // 2, head_size, head_size)
+            pos_key = self.current_pos[0]
+            face_raw = SpriteManager.get_character_sprite("monstro", f"qte_{pos_key}.png")
+            if face_raw is None:
+                face_raw = SpriteManager.get_character_sprite("monstro", "monstro_qte_rosto.png")
+            if face_raw is not None:
+                rw, rh = face_raw.get_size()
+                face_h = max(48, int(sh * 0.92 * final_scale))
+                face_w = max(36, int(rw * (face_h / max(1, rh))))
+                face_surf = pygame.transform.smoothscale(face_raw, (face_w, face_h))
+                if self.monster_retreat_anim > 0.05:
+                    face_surf = face_surf.copy()
+                    face_surf.set_alpha(max(80, int(255 * (1.0 - 0.6 * self.monster_retreat_anim))))
+                draw_x = mx - face_w // 2
+                draw_y = sh + 14 - face_h + (par_y // 2)
+                surface.blit(face_surf, (draw_x, draw_y))
+            else:
+                head_size = int(170 * final_scale)
+                monster_rect = pygame.Rect(mx - head_size // 2, my - head_size // 2, head_size, head_size)
 
-            color_intensity = max(0.35, 1.0 - 0.6 * self.monster_retreat_anim)
-            body_color = (int(195 * color_intensity), int(34 * color_intensity), int(62 * color_intensity))
-            pygame.draw.rect(surface, body_color, monster_rect, border_radius=10)
-            pygame.draw.rect(surface, (110, 20, 35), monster_rect, width=3, border_radius=10)
+                color_intensity = max(0.35, 1.0 - 0.6 * self.monster_retreat_anim)
+                body_color = (int(195 * color_intensity), int(34 * color_intensity), int(62 * color_intensity))
+                pygame.draw.rect(surface, body_color, monster_rect, border_radius=10)
+                pygame.draw.rect(surface, (110, 20, 35), monster_rect, width=3, border_radius=10)
 
-            eye_radius = max(4, int(18 * final_scale))
-            eye_sep = int(38 * final_scale)
-            eye_color = (255, 238, 110) if self.being_seen or self.phase == "ANIM_FAIL" else (235, 200, 75)
-            for ox in (mx - eye_sep, mx + eye_sep):
-                pygame.draw.circle(surface, eye_color, (ox, my - int(10 * final_scale)), eye_radius)
-                pygame.draw.circle(surface, (255, 255, 220), (ox, my - int(10 * final_scale)), max(2, eye_radius // 3))
+                eye_radius = max(4, int(18 * final_scale))
+                eye_sep = int(38 * final_scale)
+                eye_color = (255, 238, 110) if self.being_seen or self.phase == "ANIM_FAIL" else (235, 200, 75)
+                for ox in (mx - eye_sep, mx + eye_sep):
+                    pygame.draw.circle(surface, eye_color, (ox, my - int(10 * final_scale)), eye_radius)
+                    pygame.draw.circle(surface, (255, 255, 220), (ox, my - int(10 * final_scale)), max(2, eye_radius // 3))
 
         # 3. Locker door slats (rips open outward during ANIM_FAIL)
         open_px = int((self.door_open_anim ** 1.4) * (sw * 0.55))
@@ -524,15 +560,6 @@ class LockerStealthMinigame:
         if self.phase == "ACTIVE":
             hint = self._txt(font, t("mg.desviar_olhar"), (220, 225, 235))
             surface.blit(hint, (cx - hint.get_width() // 2, 18))
-
-            ind_r = 22
-            ix, iy = cx, sh - 32
-            pygame.draw.circle(surface, (22, 26, 34), (ix, iy), ind_r)
-            pygame.draw.circle(surface, (85, 95, 115), (ix, iy), ind_r, width=1)
-            dot_x = ix + int(self.lean_x * (ind_r - 6))
-            dot_y = iy + int(self.lean_y * (ind_r - 6))
-            dot_color = (240, 65, 75) if self.being_seen else (85, 225, 145)
-            pygame.draw.circle(surface, dot_color, (dot_x, dot_y), 5)
 
         # 5. Fade-In / Fade-Out overlay
         if self.fade_alpha > 0.0:

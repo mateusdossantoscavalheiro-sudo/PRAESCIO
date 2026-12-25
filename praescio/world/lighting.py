@@ -9,7 +9,7 @@ from config import (
 class LightingSystem:
     def __init__(self):
         self._half_cone_rad = math.radians(FLASHLIGHT_CONE_ANGLE / 2.0)
-        self._cone_steps = 20
+        self._cone_steps = 28
         self.darkness_mask = None
         self._screen_rect = None
         self._power_fog_surf = self._build_radial_glow(340, inner_r=145, max_alpha=255, color=(32, 36, 44))
@@ -44,8 +44,67 @@ class LightingSystem:
             self.darkness_mask = self.darkness_mask.convert_alpha()
         self._screen_rect = pygame.Rect(0, 0, width, height)
 
-    def render_darkness_and_flashlight(self, target_surface, player_screen_pos, mouse_pos, flashlight_on, power_on):
-        """Render smooth atmospheric fog (power on) or pitch-black darkness + flashlight cone (power off)."""
+    @staticmethod
+    def _raycast_wall_dist(ox, oy, cos_a, sin_a, max_dist, game_map, closed_doors_set, wall_penetration=6.0):
+        """Fast exact DDA grid raycast: jumps tile-to-tile with zero stair-stepping."""
+        grid = game_map.grid
+        w_t = game_map.width_tiles
+        h_t = game_map.height_tiles
+        ts = float(TILE_SIZE)
+
+        tx = int(ox // ts)
+        ty = int(oy // ts)
+
+        if cos_a > 1e-6:
+            step_x = 1
+            t_delta_x = ts / cos_a
+            t_max_x = ((tx + 1) * ts - ox) / cos_a
+        elif cos_a < -1e-6:
+            step_x = -1
+            t_delta_x = -ts / cos_a
+            t_max_x = (tx * ts - ox) / cos_a
+        else:
+            step_x = 0
+            t_delta_x = 1e9
+            t_max_x = 1e9
+
+        if sin_a > 1e-6:
+            step_y = 1
+            t_delta_y = ts / sin_a
+            t_max_y = ((ty + 1) * ts - oy) / sin_a
+        elif sin_a < -1e-6:
+            step_y = -1
+            t_delta_y = -ts / sin_a
+            t_max_y = (ty * ts - oy) / sin_a
+        else:
+            step_y = 0
+            t_delta_y = 1e9
+            t_max_y = 1e9
+
+        dist = 0.0
+        while dist < max_dist:
+            if t_max_x < t_max_y:
+                dist = t_max_x
+                t_max_x += t_delta_x
+                tx += step_x
+            else:
+                dist = t_max_y
+                t_max_y += t_delta_y
+                ty += step_y
+
+            if dist >= max_dist:
+                return max_dist
+            if tx < 0 or tx >= w_t or ty < 0 or ty >= h_t:
+                return dist
+            if grid[ty][tx] == 1 or (tx, ty) in closed_doors_set:
+                return min(max_dist, dist + wall_penetration)
+        return max_dist
+
+    def render_darkness_and_flashlight(
+        self, target_surface, player_screen_pos, mouse_pos, flashlight_on, power_on,
+        beam_origin=None, game_map=None, camera_offset=None,
+    ):
+        """Render smooth atmospheric fog (power on) or pitch-black darkness + wall-occluded flashlight cone (power off)."""
         sw, sh = target_surface.get_size()
         if self._screen_rect.width != sw or self._screen_rect.height != sh:
             self.update_resolution(sw, sh)
@@ -68,34 +127,66 @@ class LightingSystem:
         r_half = self._dark_glow_surf.get_width() // 2
         mask.blit(self._dark_glow_surf, (px - r_half, py - r_half), special_flags=pygame.BLEND_RGBA_MIN)
 
-        # Flashlight cone
+        # Flashlight cone (wall-occluded when game_map & camera_offset are provided)
         if flashlight_on:
+            bx, by = (int(beam_origin[0]), int(beam_origin[1])) if beam_origin is not None else (px, py)
             mx, my = mouse_pos
-            base_angle = math.atan2(my - py, mx - px)
+            base_angle = math.atan2(my - by, mx - bx)
             half = self._half_cone_rad
             steps = self._cone_steps
             angle_step = (2.0 * half) / steps
-            angle = base_angle - half
 
             cos = math.cos
             sin = math.sin
             reach = FLASHLIGHT_RANGE
 
-            # Soft outer penumbra
-            outer_pts = [(px, py)]
-            a = base_angle - half * 1.18
-            a_step = (2.0 * half * 1.18) / steps
-            for _ in range(steps + 1):
-                outer_pts.append((px + cos(a) * (reach * 1.08), py + sin(a) * (reach * 1.08)))
-                a += a_step
-            pygame.draw.polygon(mask, (0, 0, 0, 120), outer_pts)
+            use_raycast = game_map is not None and camera_offset is not None
+            if use_raycast:
+                closed_doors_set = {
+                    (d.rect.centerx // TILE_SIZE, d.rect.centery // TILE_SIZE)
+                    for d in game_map.doors if not d.open
+                }
+                # Raycast from player center -> lens tip so a tip slightly inside a wall doesn't leak through
+                ox_w = px - camera_offset[0]
+                oy_w = py - camera_offset[1]
+                tip_wx = bx - camera_offset[0]
+                tip_wy = by - camera_offset[1]
+                tdx = tip_wx - ox_w
+                tdy = tip_wy - oy_w
+                tdist = math.hypot(tdx, tdy)
+                if tdist > 1.0:
+                    allowed = self._raycast_wall_dist(
+                        ox_w, oy_w, tdx / tdist, tdy / tdist, tdist,
+                        game_map, closed_doors_set, wall_penetration=0.0,
+                    )
+                    if allowed < tdist:
+                        bx = int(px + (tdx / tdist) * max(0.0, allowed - 2.0))
+                        by = int(py + (tdy / tdist) * max(0.0, allowed - 2.0))
+                bx_w = bx - camera_offset[0]
+                by_w = by - camera_offset[1]
 
-            # Clear inner beam
-            cone_points = [(px, py)]
+            # Cast rays once across the inner cone and reuse hits for both penumbra & core beam
+            inner_pts = [(bx, by)]
+            outer_pts = [(bx, by)]
+            outer_reach = reach * 1.08
+            angle = base_angle - half
+            # Slightly wider outer fan using the same ray count for soft edges
+            a_out = base_angle - half * 1.14
+            a_out_step = (2.0 * half * 1.14) / steps
             for _ in range(steps + 1):
-                cone_points.append((px + cos(angle) * reach, py + sin(angle) * reach))
+                ca, sa = cos(angle), sin(angle)
+                d = (
+                    self._raycast_wall_dist(bx_w, by_w, ca, sa, outer_reach, game_map, closed_doors_set)
+                    if use_raycast else outer_reach
+                )
+                d_inner = min(d, reach)
+                inner_pts.append((bx + ca * d_inner, by + sa * d_inner))
+                ca_o, sa_o = cos(a_out), sin(a_out)
+                outer_pts.append((bx + ca_o * d, by + sa_o * d))
                 angle += angle_step
-            pygame.draw.polygon(mask, (0, 0, 0, 0), cone_points)
+                a_out += a_out_step
+            pygame.draw.polygon(mask, (0, 0, 0, 115), outer_pts)
+            pygame.draw.polygon(mask, (0, 0, 0, 0), inner_pts)
 
         target_surface.blit(mask, (0, 0))
 

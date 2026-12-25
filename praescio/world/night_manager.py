@@ -1,3 +1,4 @@
+import os
 import random
 import pygame
 from config import (
@@ -8,6 +9,16 @@ from config import (
 from world.interactables import InteractableObject
 from world.sprites import SpriteManager
 from world.i18n import t
+
+_HUD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "hud")
+# Easy-to-calibrate constants for the objectives plaque
+OBJ_PANEL_X = 14
+OBJ_PANEL_Y = 12
+OBJ_PANEL_W = 340
+OBJ_PANEL_MIN_H = 112
+OBJ_PAD_X = 28
+OBJ_PAD_Y = 20
+OBJ_LINE_STEP = 26
 
 _WALL_DIR_SPRITE = {
     "up": "cima",
@@ -150,8 +161,39 @@ class NightManager:
         self.expected_valve = 1
         self.incinerator = None
         self._hud_cache = {}
+        self._plaque_raw = None
+        self._plaque_scaled_cache = {}
+        self._last_panel_h = OBJ_PANEL_MIN_H
+        self._init_hud_plaque()
 
         self.start_night(1)
+
+    def _init_hud_plaque(self):
+        """Load placa_objetivos.png once using convert_alpha()."""
+        path = os.path.join(_HUD_DIR, "placa_objetivos.png")
+        if not os.path.exists(path):
+            return
+        try:
+            img = pygame.image.load(path)
+            if pygame.display.get_surface() is not None:
+                img = img.convert_alpha()
+            self._plaque_raw = img
+        except Exception:
+            self._plaque_raw = None
+
+    def _get_plaque_surface(self, width, height):
+        """Return a cached scaled copy of placa_objetivos.png for (width, height)."""
+        if self._plaque_raw is None:
+            self._init_hud_plaque()
+        if self._plaque_raw is None:
+            return None
+        key = (width, height)
+        surf = self._plaque_scaled_cache.get(key)
+        if surf is None:
+            surf = pygame.transform.smoothscale(self._plaque_raw, (width, height))
+            surf.set_alpha(180)
+            self._plaque_scaled_cache[key] = surf
+        return surf
 
     def _hud_txt(self, font, text, color):
         key = (id(font), text, color)
@@ -312,19 +354,55 @@ class NightManager:
     def all_tasks_completed(self):
         return all(o.completed for o in self.objectives)
 
+    def _compute_panel_size(self, font=None):
+        """Measure actual title + objective lines so the plaque stretches to fit."""
+        max_w = OBJ_PANEL_W - OBJ_PAD_X * 2
+        title_h = 24
+        line_h = OBJ_LINE_STEP
+        if font is not None:
+            title_surf = self._hud_txt(font, t("night.hud_noite", n=self.current_night), (245, 210, 95))
+            max_w = max(max_w, title_surf.get_width())
+            title_h = title_surf.get_height()
+            line_h = max(OBJ_LINE_STEP, font.get_height() + 4)
+            for obj in self.objectives:
+                loc_desc = t(obj.i18n_key)
+                sample = f"[x] {loc_desc}: {obj.target_count}/{obj.target_count}"
+                s_surf = self._hud_txt(font, sample, (225, 230, 240))
+                max_w = max(max_w, s_surf.get_width())
+
+        panel_w = max(OBJ_PANEL_W, max_w + OBJ_PAD_X * 2 + 8)
+        needed_h = OBJ_PAD_Y * 2 + title_h + 10 + len(self.objectives) * line_h
+        panel_h = max(OBJ_PANEL_MIN_H, needed_h)
+        return panel_w, panel_h, title_h, line_h
+
     def get_hud_height(self):
-        """Return safe Y coordinate below the objectives list (prevents HUD overlap)."""
-        return 36 + len(self.objectives) * 18 + 26
+        """Return safe Y coordinate below the objectives plaque (prevents HUD overlap)."""
+        return OBJ_PANEL_Y + self._last_panel_h + 6
 
     def draw_hud(self, surface, font):
-        night_txt = self._hud_txt(font, t("night.hud_noite", n=self.current_night), (240, 215, 60))
-        surface.blit(night_txt, (20, 16))
+        panel_x, panel_y = OBJ_PANEL_X, OBJ_PANEL_Y
+        panel_w, panel_h, title_h, line_h = self._compute_panel_size(font)
+        self._last_panel_h = panel_h
+        plaque_surf = self._get_plaque_surface(panel_w, panel_h)
+        if plaque_surf is not None:
+            surface.blit(plaque_surf, (panel_x, panel_y))
 
+        tx = panel_x + OBJ_PAD_X
+        ty = panel_y + OBJ_PAD_Y
+        night_txt = self._hud_txt(font, t("night.hud_noite", n=self.current_night), (245, 210, 95))
+        surface.blit(night_txt, (tx, ty))
+
+        line_y = ty + title_h + 8
         for idx, obj in enumerate(self.objectives):
-            color = (80, 220, 120) if obj.completed else (225, 230, 240)
+            if obj.completed:
+                color = (120, 255, 140)
+                prefix = "[x]"
+            else:
+                color = (225, 230, 240)
+                prefix = "[ ]"
             loc_desc = t(obj.i18n_key)
-            task_txt = self._hud_txt(font, f"• {loc_desc}: {obj.completed_count}/{obj.target_count}", color)
-            surface.blit(task_txt, (20, 36 + idx * 18))
+            task_txt = self._hud_txt(font, f"{prefix} {loc_desc}: {obj.completed_count}/{obj.target_count}", color)
+            surface.blit(task_txt, (tx, line_y + idx * line_h))
 
         if self.active_task and not self.active_task.completed:
             sw, sh = surface.get_size()

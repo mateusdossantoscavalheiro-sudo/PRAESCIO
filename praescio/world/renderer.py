@@ -41,11 +41,13 @@ class WorldRenderer:
         world_surf.fill(COLOR_BACKGROUND)
         game_map.draw(world_surf, camera_offset, player_room)
         entity.draw(world_surf, camera_offset, player_room, game_map)
-        player.draw(world_surf, camera_offset)
+        player.draw(world_surf, camera_offset, aim_pos=paused_world_mouse)
         lighting.apply_room_masking(world_surf, game_map.rooms, player_room, camera_offset)
         if not cameras_active:
             lighting.render_darkness_and_flashlight(
-                world_surf, player_screen_pos, paused_world_mouse, flashlight_active, power_on
+                world_surf, player_screen_pos, paused_world_mouse, flashlight_active, power_on,
+                beam_origin=player.flashlight_tip_screen,
+                game_map=game_map, camera_offset=camera_offset,
             )
         pygame.transform.scale(world_surf, (logical_w, logical_h), screen)
 
@@ -78,14 +80,16 @@ class WorldRenderer:
 
         if debug_panel_mode == "MONSTER_AI":
             sound_system.draw_world_waves(world_surf, camera_offset)
+        world_mouse_pos = (mouse_pos[0] / world_zoom, mouse_pos[1] / world_zoom)
         entity.draw(world_surf, camera_offset, visible_room, game_map)
-        player.draw(world_surf, camera_offset)
+        player.draw(world_surf, camera_offset, aim_pos=world_mouse_pos)
 
         lighting.apply_room_masking(world_surf, game_map.rooms, visible_room, camera_offset)
-        world_mouse_pos = (mouse_pos[0] / world_zoom, mouse_pos[1] / world_zoom)
         if not cameras_active:
             lighting.render_darkness_and_flashlight(
-                world_surf, player_screen_pos, world_mouse_pos, flashlight_active, power_on
+                world_surf, player_screen_pos, world_mouse_pos, flashlight_active, power_on,
+                beam_origin=player.flashlight_tip_screen,
+                game_map=game_map, camera_offset=camera_offset,
             )
         pygame.transform.scale(world_surf, (logical_w, logical_h), screen)
 
