@@ -2,7 +2,7 @@ import os
 import sys
 import pygame
 
-GAME_VERSION = "1.0.0"
+GAME_VERSION = "1.6.0"
 GITHUB_REPO = "mateusdossantoscavalheiro-sudo/PRAESCIO"
 
 
