@@ -3,7 +3,7 @@ import re
 import threading
 import urllib.request
 import webbrowser
-from config import GAME_VERSION, GITHUB_REPO
+from config import GAME_VERSION, GITHUB_REPO, IS_WEB
 
 
 def _parse_version(tag: str) -> tuple[int, ...]:
@@ -21,8 +21,9 @@ class UpdateChecker:
         self.available = False
         self.latest_version = ""
         self.download_url = f"https://github.com/{repo}/releases/latest"
-        self.status = "checking"
-        self._start_check()
+        self.status = "up_to_date" if IS_WEB else "checking"
+        if not IS_WEB:
+            self._start_check()
 
     def _start_check(self):
         thread = threading.Thread(target=self._fetch_release, daemon=True)

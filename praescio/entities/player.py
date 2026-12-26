@@ -166,7 +166,7 @@ class Player:
         self.pos_x = float(self.rect.x)
         self.pos_y = float(self.rect.y)
 
-    def update(self, dt, obstacles, can_move=True, controls=None):
+    def update(self, dt, obstacles, can_move=True, controls=None, touch_input=None):
         if self.locker_lockout_timer > 0:
             self.locker_lockout_timer = max(0.0, self.locker_lockout_timer - dt)
 
@@ -199,8 +199,16 @@ class Player:
         if keys[k_right] or keys[pygame.K_RIGHT]:
             dx += 1.0
 
+        if touch_input is not None and (touch_input.move_x != 0.0 or touch_input.move_y != 0.0):
+            dx = touch_input.move_x
+            dy = touch_input.move_y
+
         is_moving = (dx != 0.0 or dy != 0.0)
-        wants_sprint = bool(keys[k_sprint] or (k_sprint == pygame.K_LSHIFT and keys[pygame.K_RSHIFT]))
+        wants_sprint = bool(
+            keys[k_sprint]
+            or (k_sprint == pygame.K_LSHIFT and keys[pygame.K_RSHIFT])
+            or (touch_input is not None and touch_input.sprinting)
+        )
 
         # Sprint and Stamina management
         if is_moving and wants_sprint and not self.exhausted and self.stamina > 0.0:
