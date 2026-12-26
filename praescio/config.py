@@ -4,7 +4,6 @@ import pygame
 
 GAME_VERSION = "1.6.0"
 GITHUB_REPO = "mateusdossantoscavalheiro-sudo/PRAESCIO"
-IS_WEB = (sys.platform == "emscripten")
 
 
 def get_resource_path(*parts: str) -> str:
@@ -18,10 +17,6 @@ def get_resource_path(*parts: str) -> str:
 
 def get_data_dir() -> str:
     """Return the persistent user data directory (saves, settings, and global AI memory)."""
-    if IS_WEB:
-        path = "/tmp/PRAESCIO"
-        os.makedirs(path, exist_ok=True)
-        return path
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
     else:
