@@ -25,10 +25,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install pygbag
+      - name: Install pygbag and ffmpeg
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           python -m pip install --upgrade pip
           pip install pygbag pygame-ce
+
+      - name: Convert MP3 audio to OGG for web compatibility
+        run: |
+          find praescio/assets/sounds -type f -iname "*.mp3" | while read -r f; do
+            ffmpeg -nostdin -loglevel error -y -i "$f" -c:a libvorbis -q:a 4 "${f%.*}.ogg"
+            rm -f "$f"
+          done
 
       - name: Build WebAssembly bundle
         run: |

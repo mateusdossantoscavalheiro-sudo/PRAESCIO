@@ -251,6 +251,10 @@ class SoundSystem:
         decoded_raw = {}
         for key, cfg in SFX_CATALOG.items():
             path = os.path.join(SFX_DIR, cfg["file"])
+            if not os.path.exists(path) and path.lower().endswith(".mp3"):
+                ogg_path = path[:-4] + ".ogg"
+                if os.path.exists(ogg_path):
+                    path = ogg_path
             if not os.path.exists(path):
                 self.missing_files.append(cfg["file"])
                 continue
@@ -473,6 +477,10 @@ class SoundSystem:
         if not self.audio_available:
             return False
         path = os.path.join(MUSIC_DIR, filename)
+        if not os.path.exists(path) and path.lower().endswith(".mp3"):
+            ogg_path = path[:-4] + ".ogg"
+            if os.path.exists(ogg_path):
+                path = ogg_path
         if not os.path.exists(path):
             return False
         if self.current_music == filename and pygame.mixer.music.get_busy():
