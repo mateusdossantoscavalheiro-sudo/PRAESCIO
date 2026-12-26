@@ -41,6 +41,7 @@ jobs:
       - name: Build WebAssembly bundle
         run: |
           pygbag --build praescio
+          sed -i 's|//browserfs.min.js|/browserfs.min.js|g' praescio/build/web/index.html
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
